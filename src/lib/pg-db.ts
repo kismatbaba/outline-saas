@@ -1,0 +1,2926 @@
+import { neon } from "@neondatabase/serverless";
+import { Pool } from "pg";
+import type {
+  AppointmentStatusItem,
+  AppointmentStatusLogItem,
+  BranchOptionConfig,
+  DbAppointment,
+  DbDripFlow,
+  DbDripStep,
+  DbPatient,
+  DbWhatsAppQueueItem,
+  DripStepNodeType,
+  DripTriggerEvent,
+  FlowCategoryType,
+  FlowEdgeConfig,
+  FlowEventItem,
+  MenuShortcutItem,
+  PatientFlowSession,
+  RecipientType,
+  SendWindowMode,
+  ServerWhatsAppSettings,
+  StatusColor,
+  TimingMode,
+  TriggerConfig,
+  TriggerType,
+  VariableFieldKey,
+} from "@/lib/server-db";
+import {
+  SYSTEM_APPOINTMENT_STATUSES,
+  SYSTEM_FLOW_EVENTS,
+} from "@/lib/server-db";
+import { hashPassword } from "@/lib/saas-auth";
+import { normalizeWhatsAppPhone } from "@/lib/whatsapp";
+
+export const DEFAULT_WORKSPACE_ID = "ws_demo_clinic";
+
+export function hasPostgres(): boolean {
+  return Boolean(process.env.DATABASE_URL?.trim());
+}
+
+const globalForPool = globalThis as unknown as {
+  __localPgPool?: Pool;
+};
+
+type SqlTagFn = (
+  strings: TemplateStringsArray,
+  ...values: unknown[]
+) => Promise<Record<string, unknown>[]>;
+
+function getSql(): SqlTagFn {
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) {
+    throw new Error("DATABASE_URL is not configured.");
+  }
+
+  if (url.includes("localhost") || url.includes("127.0.0.1")) {
+    if (!globalForPool.__localPgPool) {
+      globalForPool.__localPgPool = new Pool({ connectionString: url });
+    }
+    const pool = globalForPool.__localPgPool;
+    return async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      let query = "";
+      for (let i = 0; i < strings.length; i++) {
+        query += strings[i];
+        if (i < values.length) {
+          query += `$${i + 1}`;
+        }
+      }
+      const result = await pool.query(query, values);
+      return result.rows as Record<string, unknown>[];
+    };
+  }
+
+  return neon(url) as unknown as SqlTagFn;
+}
+
+const globalForPg = globalThis as unknown as {
+  __pgSchemaPromise?: Promise<void>;
+};
+
+export async function ensurePgSchema(): Promise<void> {
+  if (!hasPostgres()) return;
+  if (!globalForPg.__pgSchemaPromise) {
+    globalForPg.__pgSchemaPromise = (async () => {
+      const sql = getSql();
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS patients (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic',
+          name TEXT NOT NULL,
+          phone TEXT NOT NULL,
+          email TEXT NOT NULL,
+          referral_code TEXT NOT NULL,
+          drip_opt_in BOOLEAN NOT NULL DEFAULT true,
+          custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
+          last_visit_at TEXT,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS last_visit_at TEXT`;
+      await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_phone_key`;
+      await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_referral_code_key`;
+      await sql`CREATE UNIQUE INDEX IF NOT EXISTS patients_ws_phone_idx ON patients(workspace_id, phone)`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS appointments (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic',
+          patient_id TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          appointment_date TEXT NOT NULL,
+          slot_time TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'scheduled',
+          treatment_reason TEXT,
+          referred_by_code TEXT,
+          notes TEXT,
+          drip_notes TEXT,
+          custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS drip_opt_in BOOLEAN NOT NULL DEFAULT true`;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS treatment_reason TEXT`;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS service_name TEXT`;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_amount NUMERIC`;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS status_updated_at TEXT`;
+      await sql`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS status_id TEXT`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS workspaces (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT UNIQUE NOT NULL,
+          industry TEXT NOT NULL DEFAULT 'HEALTHCARE',
+          waba_id TEXT,
+          phone_number_id TEXT,
+          alert_phone TEXT,
+          is_active BOOLEAN NOT NULL DEFAULT true,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          email TEXT UNIQUE NOT NULL,
+          name TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'ADMIN',
+          workspace_id TEXT,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE users ALTER COLUMN workspace_id DROP NOT NULL`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS appointment_statuses (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT,
+          key TEXT NOT NULL,
+          label TEXT NOT NULL,
+          color TEXT NOT NULL DEFAULT 'blue',
+          description TEXT,
+          is_system BOOLEAN NOT NULL DEFAULT false,
+          sort_order INTEGER NOT NULL DEFAULT 10,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE appointment_statuses ADD COLUMN IF NOT EXISTS workspace_id TEXT`;
+      await sql`ALTER TABLE appointment_statuses DROP CONSTRAINT IF EXISTS appointment_statuses_key_key`;
+      await sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS appt_statuses_ws_key_idx
+        ON appointment_statuses (COALESCE(workspace_id, '__global__'), key)
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS appointment_status_logs (
+          id TEXT PRIMARY KEY,
+          appointment_id TEXT NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+          workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic',
+          old_status TEXT,
+          new_status TEXT NOT NULL,
+          service_name TEXT,
+          payment_amount NUMERIC,
+          note TEXT,
+          changed_by_user_id TEXT,
+          changed_by_email TEXT,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`CREATE INDEX IF NOT EXISTS asl_appt_idx ON appointment_status_logs(appointment_id, created_at DESC)`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id TEXT PRIMARY KEY,
+          actor_user_id TEXT,
+          actor_name TEXT,
+          actor_role TEXT NOT NULL DEFAULT 'SYSTEM',
+          workspace_id TEXT,
+          action TEXT NOT NULL,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT,
+          summary TEXT NOT NULL,
+          metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_user_id TEXT`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_name TEXT`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_role TEXT NOT NULL DEFAULT 'SYSTEM'`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS workspace_id TEXT`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'SYSTEM'`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS entity_type TEXT NOT NULL DEFAULT 'SYSTEM'`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS entity_id TEXT`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT ''`;
+      await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb`;
+      await sql`
+        DO $$
+        DECLARE col TEXT;
+        BEGIN
+          FOREACH col IN ARRAY ARRAY['actor_email', 'details', 'target_id'] LOOP
+            BEGIN
+              EXECUTE format('ALTER TABLE audit_logs ALTER COLUMN %I DROP NOT NULL', col);
+            EXCEPTION WHEN undefined_column THEN NULL;
+            END;
+          END LOOP;
+        END $$
+      `;
+      await sql`CREATE INDEX IF NOT EXISTS audit_logs_ws_created_idx ON audit_logs(workspace_id, created_at DESC)`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS workspace_waba_configs (
+          workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+          waba_id TEXT,
+          phone_number_id TEXT,
+          access_token TEXT,
+          verify_token TEXT,
+          display_phone TEXT,
+          updated_at TEXT NOT NULL
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS drip_flows (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic',
+          trigger_event TEXT NOT NULL,
+          trigger_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+          flow_type TEXT NOT NULL DEFAULT 'message',
+          name TEXT NOT NULL,
+          description TEXT,
+          is_core BOOLEAN NOT NULL DEFAULT false,
+          menu_shortcuts JSONB NOT NULL DEFAULT '[]'::jsonb,
+          enabled BOOLEAN NOT NULL DEFAULT true,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE drip_flows DROP CONSTRAINT IF EXISTS drip_flows_trigger_event_key`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS trigger_config JSONB NOT NULL DEFAULT '{}'::jsonb`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS trigger_x DOUBLE PRECISION`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS trigger_y DOUBLE PRECISION`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS flow_edges JSONB NOT NULL DEFAULT '[]'::jsonb`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS flow_type TEXT NOT NULL DEFAULT 'message'`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS description TEXT`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS is_core BOOLEAN NOT NULL DEFAULT false`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS menu_shortcuts JSONB NOT NULL DEFAULT '[]'::jsonb`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS drip_steps (
+          id TEXT PRIMARY KEY,
+          flow_id TEXT NOT NULL REFERENCES drip_flows(id) ON DELETE CASCADE,
+          step_order INTEGER NOT NULL,
+          node_type TEXT NOT NULL DEFAULT 'MESSAGE',
+          parent_step_id TEXT,
+          branch_key TEXT,
+          branch_options JSONB NOT NULL DEFAULT '[]'::jsonb,
+          template_name TEXT NOT NULL,
+          delay_value INTEGER NOT NULL DEFAULT 0,
+          delay_unit TEXT NOT NULL DEFAULT 'minutes',
+          timing_direction TEXT NOT NULL DEFAULT 'immediate',
+          recipient_type TEXT NOT NULL DEFAULT 'PATIENT',
+          variable_mappings JSONB NOT NULL DEFAULT '{}'::jsonb,
+          enabled BOOLEAN NOT NULL DEFAULT true,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS recipient_type TEXT NOT NULL DEFAULT 'PATIENT'`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS node_type TEXT NOT NULL DEFAULT 'MESSAGE'`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS parent_step_id TEXT`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS branch_key TEXT`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS branch_options JSONB NOT NULL DEFAULT '[]'::jsonb`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS timing_mode TEXT NOT NULL DEFAULT 'IMMEDIATE'`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS send_window TEXT NOT NULL DEFAULT 'ANYTIME'`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS position_x DOUBLE PRECISION`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS position_y DOUBLE PRECISION`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS trigger_type TEXT`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS event_key TEXT`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS keyword TEXT`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS fixed_datetime TEXT`;
+      await sql`ALTER TABLE drip_steps ADD COLUMN IF NOT EXISTS prompt_text TEXT`;
+      await sql`
+        CREATE TABLE IF NOT EXISTS drip_edges (
+          id TEXT PRIMARY KEY,
+          flow_id TEXT NOT NULL REFERENCES drip_flows(id) ON DELETE CASCADE,
+          source_node_id TEXT NOT NULL,
+          target_node_id TEXT NOT NULL,
+          branch_key TEXT,
+          branch_label TEXT,
+          trigger_type TEXT,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`CREATE INDEX IF NOT EXISTS drip_edges_flow_source_idx ON drip_edges(flow_id, source_node_id)`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS flow_events (
+          id TEXT PRIMARY KEY,
+          key TEXT UNIQUE NOT NULL,
+          label TEXT NOT NULL,
+          description TEXT,
+          is_system BOOLEAN NOT NULL DEFAULT false,
+          created_at TEXT NOT NULL
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS patient_flow_sessions (
+          id TEXT PRIMARY KEY,
+          appointment_id TEXT,
+          patient_id TEXT NOT NULL,
+          patient_phone TEXT NOT NULL,
+          flow_id TEXT NOT NULL,
+          current_node_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'WAITING_REPLY',
+          context_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+      await sql`CREATE INDEX IF NOT EXISTS pfs_phone_status_idx ON patient_flow_sessions(patient_phone, status)`;
+      await sql`
+        UPDATE drip_steps
+        SET template_name = 'appointment_confirmation_patient'
+        WHERE recipient_type = 'PATIENT' AND template_name = 'appointment_alert_doctor'
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS whatsapp_queue (
+          id TEXT PRIMARY KEY,
+          appointment_id TEXT NOT NULL,
+          patient_id TEXT,
+          flow_id TEXT,
+          drip_step_id TEXT,
+          recipient_type TEXT NOT NULL DEFAULT 'PATIENT',
+          patient_name TEXT,
+          phone TEXT NOT NULL,
+          template_name TEXT NOT NULL,
+          template_params JSONB NOT NULL DEFAULT '[]'::jsonb,
+          scheduled_at TEXT NOT NULL,
+          sent_at TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          delivery_status TEXT,
+          meta_message_id TEXT,
+          error_message TEXT,
+          admin_note TEXT,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`ALTER TABLE whatsapp_queue ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+      await sql`ALTER TABLE whatsapp_queue ADD COLUMN IF NOT EXISTS recipient_type TEXT NOT NULL DEFAULT 'PATIENT'`;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS whatsapp_settings (
+          id TEXT PRIMARY KEY,
+          waba_id TEXT,
+          phone_number_id TEXT,
+          doctor_alert_number TEXT,
+          default_country_code TEXT,
+          updated_at TEXT NOT NULL
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS clinic_settings (
+          id TEXT PRIMARY KEY,
+          doctor_alert_phone TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+
+      await sql`ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+      await sql`ALTER TABLE clinic_settings ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
+
+      const defaultDoctorPhone = normalizeWhatsAppPhone(
+        process.env.DEFAULT_ALERT_PHONE ||
+          process.env.DOCTOR_ALERT_PHONE ||
+          process.env.DOCTOR_WHATSAPP_NUMBER ||
+          "919893130360"
+      );
+      await sql`
+        INSERT INTO clinic_settings (id, doctor_alert_phone, updated_at)
+        VALUES ('default', ${defaultDoctorPhone}, ${new Date().toISOString()})
+        ON CONFLICT (id) DO NOTHING
+      `;
+
+      // Ensure system events exist
+      const evtNow = new Date().toISOString();
+      for (const evt of SYSTEM_FLOW_EVENTS) {
+        await sql`
+          INSERT INTO flow_events (id, key, label, description, is_system, created_at)
+          VALUES (${evt.id}, ${evt.key}, ${evt.label}, ${evt.description ?? null}, true, ${evtNow})
+          ON CONFLICT (key) DO NOTHING
+        `;
+      }
+
+      // Ensure system appointment statuses exist
+      for (const st of SYSTEM_APPOINTMENT_STATUSES) {
+        await sql`
+          INSERT INTO appointment_statuses (id, workspace_id, key, label, color, description, is_system, sort_order, created_at)
+          VALUES (${st.id}, NULL, ${st.key}, ${st.label}, ${st.color}, ${st.description ?? null}, true, ${st.sort_order}, ${evtNow})
+          ON CONFLICT (id) DO NOTHING
+        `;
+      }
+
+      // Seed demo workspaces & users for saas-v2 testing (without overwriting existing rows)
+      await sql`
+        INSERT INTO workspaces (id, name, slug, industry, alert_phone, is_active, created_at)
+        VALUES
+          ('ws_demo_clinic', 'Demo Dental Clinic', 'demo-clinic', 'HEALTHCARE', ${defaultDoctorPhone}, true, ${evtNow}),
+          ('ws_demo_coaching', 'Demo Coaching Institute', 'demo-coaching', 'EDUCATION', ${defaultDoctorPhone}, true, ${evtNow})
+        ON CONFLICT DO NOTHING
+      `;
+
+      const superPass = hashPassword("super1234");
+      const adminPass = hashPassword("demo1234");
+      await sql`
+        INSERT INTO users (id, email, name, password_hash, role, workspace_id, created_at)
+        VALUES
+          ('usr_super_admin', 'superadmin@saas.local', 'SaaS Owner (Super Admin)', ${superPass}, 'SUPER_ADMIN', NULL, ${evtNow})
+        ON CONFLICT (id) DO UPDATE SET
+          email = EXCLUDED.email,
+          password_hash = EXCLUDED.password_hash,
+          role = 'SUPER_ADMIN',
+          workspace_id = NULL
+      `;
+      await sql`
+        INSERT INTO users (id, email, name, password_hash, role, workspace_id, created_at)
+        VALUES
+          ('usr_clinic_admin', 'admin@clinic.com', 'Clinic Admin', ${adminPass}, 'ADMIN', 'ws_demo_clinic', ${evtNow}),
+          ('usr_coaching_admin', 'admin@coaching.com', 'Coaching Admin', ${adminPass}, 'ADMIN', 'ws_demo_coaching', ${evtNow})
+        ON CONFLICT DO NOTHING
+      `;
+
+      // Seed example status-triggered flows (VISITED_PURCHASED & VISITED_NO_PURCHASE) for testing
+      await sql`
+        INSERT INTO drip_flows (
+          id, workspace_id, trigger_event, trigger_config, flow_type, name, description, is_core, enabled, created_at
+        ) VALUES
+          (
+            'flow_status_visited_purchased',
+            'ws_demo_clinic',
+            'status:VISITED_PURCHASED',
+            ${JSON.stringify({ eventKey: "status:VISITED_PURCHASED", triggerType: "EVENT", published: true })}::jsonb,
+            'participation',
+            'Visited · Purchased Flow',
+            'Sends service information + post-purchase follow-up sequence when SUPER_ADMIN marks VISITED_PURCHASED.',
+            false,
+            true,
+            ${evtNow}
+          ),
+          (
+            'flow_status_visited_no_purchase',
+            'ws_demo_clinic',
+            'status:VISITED_NO_PURCHASE',
+            ${JSON.stringify({ eventKey: "status:VISITED_NO_PURCHASE", triggerType: "EVENT", published: true })}::jsonb,
+            'participation',
+            'Visited · No Purchase Flow',
+            'Sends follow-up & re-engagement sequence when SUPER_ADMIN marks VISITED_NO_PURCHASE.',
+            false,
+            true,
+            ${evtNow}
+          )
+        ON CONFLICT (id) DO NOTHING
+      `;
+
+      await sql`
+        INSERT INTO drip_steps (
+          id, workspace_id, flow_id, step_order, node_type, template_name,
+          delay_value, delay_unit, timing_direction, timing_mode, send_window,
+          recipient_type, variable_mappings, position_x, position_y, enabled, created_at
+        ) VALUES
+          (
+            'step_vp_welcome',
+            'ws_demo_clinic',
+            'flow_status_visited_purchased',
+            1,
+            'MESSAGE',
+            'post_purchase_service_info',
+            0,
+            'minutes',
+            'immediate',
+            'IMMEDIATE',
+            'ANYTIME',
+            'PATIENT',
+            ${JSON.stringify({ "1": "patient_name", "2": "clinic_name" })}::jsonb,
+            420,
+            140,
+            true,
+            ${evtNow}
+          ),
+          (
+            'step_vnp_followup',
+            'ws_demo_clinic',
+            'flow_status_visited_no_purchase',
+            1,
+            'MESSAGE',
+            'consultation_followup_reengage',
+            2,
+            'hours',
+            'after',
+            'AFTER_PARENT',
+            'QUIET_HOURS_9AM_9PM',
+            'PATIENT',
+            ${JSON.stringify({ "1": "patient_name", "2": "doctor_name" })}::jsonb,
+            420,
+            140,
+            true,
+            ${evtNow}
+          )
+        ON CONFLICT (id) DO NOTHING
+      `;
+
+      // Ensure core flows exist without ever overwriting existing admin-configured flows/steps
+      const now = new Date().toISOString();
+      const defaultShortcuts = JSON.stringify([
+        { id: "sc_1", label: "Book Slot", targetFlowId: "flow_booking_created" },
+        { id: "sc_2", label: "Reschedule", targetFlowId: "flow_pre_appointment" },
+        { id: "sc_3", label: "Clinic Location", targetFlowId: "" },
+        { id: "sc_4", label: "Services", targetFlowId: "" },
+        { id: "sc_5", label: "Talk to Doctor", targetFlowId: "" },
+      ]);
+      const coreDefaults: [
+        string,
+        DripTriggerEvent,
+        FlowCategoryType,
+        string,
+        string,
+        string,
+      ][] = [
+        [
+          "flow_booking_created",
+          "booking_created",
+          "welcome",
+          "Welcome Flow",
+          "Instant greeting & booking confirmation triggered when a patient books.",
+          "[]",
+        ],
+        [
+          "flow_pre_appointment",
+          "pre_appointment",
+          "message",
+          "Message Flow",
+          "Multi-step automated countdown reminders, tips, and follow-up sequences.",
+          "[]",
+        ],
+        [
+          "flow_completed",
+          "completed",
+          "participation",
+          "Participation Flow (Completed)",
+          "Event-triggered post-visit review & VIP referral pass branch.",
+          "[]",
+        ],
+        [
+          "flow_no_show",
+          "no_show",
+          "participation",
+          "Participation Flow (No-Show)",
+          "Action-triggered rebooking branch when a patient misses a slot.",
+          "[]",
+        ],
+        [
+          "flow_menu",
+          "menu",
+          "menu",
+          "Menu Flow",
+          "Quick-reply shortcut buttons that route patients directly to a flow.",
+          defaultShortcuts,
+        ],
+      ];
+      for (const [id, trigger, flowType, name, desc, shortcuts] of coreDefaults) {
+        await sql`
+          INSERT INTO drip_flows (
+            id, trigger_event, flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
+          )
+          VALUES (
+            ${id}, ${trigger}, ${flowType}, ${name}, ${desc}, true, ${shortcuts}::jsonb, true, ${now}
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            is_core = true,
+            flow_type = EXCLUDED.flow_type
+        `;
+      }
+    })().catch((err) => {
+      globalForPg.__pgSchemaPromise = undefined;
+      throw err;
+    });
+  }
+  await globalForPg.__pgSchemaPromise;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Drip Flows & Steps                                                         */
+/* -------------------------------------------------------------------------- */
+
+export async function pgGetFlowsWithStats(
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const flowRows = await sql`
+    SELECT id, workspace_id, trigger_event, trigger_config, trigger_x, trigger_y, flow_edges,
+           flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
+    FROM drip_flows
+    WHERE workspace_id = ${workspaceId}
+    ORDER BY is_core DESC, CASE trigger_event
+      WHEN 'booking_created' THEN 1
+      WHEN 'BOOKING_CREATED' THEN 1
+      WHEN 'pre_appointment' THEN 2
+      WHEN 'BEFORE_APPOINTMENT' THEN 2
+      WHEN 'completed' THEN 3
+      WHEN 'STATUS_COMPLETED' THEN 3
+      WHEN 'no_show' THEN 4
+      WHEN 'STATUS_NO_SHOW' THEN 4
+      WHEN 'menu' THEN 5
+      ELSE 6
+    END, created_at ASC
+  `;
+
+  const stepRows = await sql`
+    SELECT id, workspace_id, flow_id, step_order, node_type, trigger_type, event_key, keyword,
+           fixed_datetime, prompt_text, parent_step_id, branch_key, branch_options,
+           template_name, delay_value, delay_unit, timing_direction, timing_mode, send_window,
+           recipient_type, variable_mappings, position_x, position_y, enabled, created_at
+    FROM drip_steps
+    WHERE workspace_id = ${workspaceId}
+    ORDER BY step_order ASC
+  `;
+
+  const edgeRows = await sql`
+    SELECT id, flow_id, source_node_id, target_node_id, branch_key, branch_label, trigger_type
+    FROM drip_edges
+  `;
+
+  const queueRows = await sql`
+    SELECT drip_step_id, status, delivery_status
+    FROM whatsapp_queue
+    WHERE workspace_id = ${workspaceId} AND drip_step_id IS NOT NULL
+  `;
+
+  const statsMap = new Map<
+    string,
+    { sent: number; delivered: number; read: number; failed: number }
+  >();
+
+  for (const q of queueRows) {
+    const stepId = q.drip_step_id as string;
+    const entry = statsMap.get(stepId) ?? {
+      sent: 0,
+      delivered: 0,
+      read: 0,
+      failed: 0,
+    };
+    if (q.status === "failed" || q.delivery_status === "failed") {
+      entry.failed += 1;
+    } else if (q.delivery_status === "read") {
+      entry.read += 1;
+      entry.delivered += 1;
+      entry.sent += 1;
+    } else if (q.delivery_status === "delivered") {
+      entry.delivered += 1;
+      entry.sent += 1;
+    } else if (q.status === "sent" || q.delivery_status === "sent") {
+      entry.sent += 1;
+    }
+    statsMap.set(stepId, entry);
+  }
+
+  return flowRows.map((f) => {
+    const steps = stepRows
+      .filter((s) => s.flow_id === f.id)
+      .map((s) => ({
+        id: s.id as string,
+        flow_id: s.flow_id as string,
+        step_order: Number(s.step_order),
+        node_type: ((s.node_type as DripStepNodeType | null) ??
+          "MESSAGE") as DripStepNodeType,
+        trigger_type: (s.trigger_type as TriggerType | null) ?? null,
+        event_key: (s.event_key as string | null) ?? null,
+        keyword: (s.keyword as string | null) ?? null,
+        fixed_datetime: (s.fixed_datetime as string | null) ?? null,
+        prompt_text: (s.prompt_text as string | null) ?? null,
+        parent_step_id: (s.parent_step_id as string | null) ?? null,
+        branch_key: (s.branch_key as string | null) ?? null,
+        branch_options: Array.isArray(s.branch_options)
+          ? (s.branch_options as BranchOptionConfig[])
+          : [],
+        template_name: s.template_name as string,
+        delay_value: Number(s.delay_value),
+        delay_unit: s.delay_unit as DbDripStep["delay_unit"],
+        timing_direction: s.timing_direction as DbDripStep["timing_direction"],
+        timing_mode: ((s.timing_mode as TimingMode | null) ??
+          (s.timing_direction === "before"
+            ? "BEFORE_APPOINTMENT"
+            : s.timing_direction === "after"
+              ? "DELAY_AFTER_TRIGGER"
+              : "IMMEDIATE")) as TimingMode,
+        send_window: ((s.send_window as SendWindowMode | null) ??
+          "ANYTIME") as SendWindowMode,
+        recipient_type: ((s.recipient_type as RecipientType) === "DOCTOR"
+          ? "DOCTOR"
+          : "PATIENT") as RecipientType,
+        variable_mappings: (s.variable_mappings ?? {}) as Record<
+          string,
+          VariableFieldKey
+        >,
+        position_x:
+          s.position_x !== null && s.position_x !== undefined
+            ? Number(s.position_x)
+            : null,
+        position_y:
+          s.position_y !== null && s.position_y !== undefined
+            ? Number(s.position_y)
+            : null,
+        enabled: Boolean(s.enabled),
+        created_at: s.created_at as string,
+        stats: statsMap.get(s.id as string) ?? {
+          sent: 0,
+          delivered: 0,
+          read: 0,
+          failed: 0,
+        },
+      }));
+
+    return {
+      id: f.id as string,
+      workspace_id: (f.workspace_id as string | null) ?? DEFAULT_WORKSPACE_ID,
+      trigger_event: f.trigger_event as DripTriggerEvent,
+      trigger_config: (f.trigger_config ?? {}) as TriggerConfig,
+      trigger_x:
+        f.trigger_x !== null && f.trigger_x !== undefined
+          ? Number(f.trigger_x)
+          : null,
+      trigger_y:
+        f.trigger_y !== null && f.trigger_y !== undefined
+          ? Number(f.trigger_y)
+          : null,
+      flow_edges: (() => {
+        const dbEdges = edgeRows
+          .filter((e) => e.flow_id === f.id)
+          .map((e) => ({
+            id: e.id as string,
+            source: e.source_node_id as string,
+            target: e.target_node_id as string,
+            branch_key: (e.branch_key as string | null) ?? null,
+            branch_label: (e.branch_label as string | null) ?? null,
+            trigger_type: (e.trigger_type as TriggerType | null) ?? null,
+            sourceHandle: e.branch_key
+              ? `branch-${e.branch_key as string}`
+              : null,
+          }));
+        if (dbEdges.length > 0) return dbEdges;
+        return Array.isArray(f.flow_edges)
+          ? (f.flow_edges as FlowEdgeConfig[])
+          : [];
+      })(),
+      flow_type: (f.flow_type as FlowCategoryType) ?? "message",
+      name: f.name as string,
+      description: (f.description as string | null) ?? null,
+      is_core: Boolean(f.is_core),
+      menu_shortcuts: Array.isArray(f.menu_shortcuts)
+        ? (f.menu_shortcuts as MenuShortcutItem[])
+        : [],
+      enabled: Boolean(f.enabled),
+      created_at: f.created_at as string,
+      steps,
+    };
+  });
+}
+
+export async function pgGetFlowByTrigger(
+  triggerEvent: DripTriggerEvent,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+): Promise<DbDripFlow | null> {
+  const flows = await pgGetFlowsWithStats(workspaceId);
+  return flows.find((f) => f.trigger_event === triggerEvent) ?? null;
+}
+
+export async function pgAddStep(
+  triggerEvent: DripTriggerEvent,
+  step: Omit<DbDripStep, "flow_id" | "step_order">,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const flowRows = await sql`
+    SELECT id FROM drip_flows
+    WHERE workspace_id = ${workspaceId} AND trigger_event = ${triggerEvent}
+    LIMIT 1
+  `;
+  if (flowRows.length === 0) return null;
+  const flowId = flowRows[0].id as string;
+
+  const maxRows = await sql`
+    SELECT COALESCE(MAX(step_order), 0)::int AS max_order
+    FROM drip_steps WHERE flow_id = ${flowId}
+  `;
+  const nextOrder = Number(maxRows[0]?.max_order ?? 0) + 1;
+
+  await sql`
+    INSERT INTO drip_steps (
+      id, workspace_id, flow_id, step_order, node_type, parent_step_id, branch_key, branch_options,
+      template_name, delay_value, delay_unit, timing_direction, recipient_type,
+      variable_mappings, enabled, created_at
+    ) VALUES (
+      ${step.id},
+      ${workspaceId},
+      ${flowId},
+      ${nextOrder},
+      ${step.node_type === "BRANCH" ? "BRANCH" : "MESSAGE"},
+      ${step.parent_step_id ?? null},
+      ${step.branch_key ?? null},
+      ${JSON.stringify(step.branch_options ?? [])}::jsonb,
+      ${step.template_name},
+      ${step.delay_value},
+      ${step.delay_unit},
+      ${step.timing_direction},
+      ${step.recipient_type ?? "PATIENT"},
+      ${JSON.stringify(step.variable_mappings ?? {})}::jsonb,
+      ${step.enabled},
+      ${step.created_at}
+    )
+  `;
+
+  return pgGetFlowsWithStats(workspaceId);
+}
+
+export async function pgCreateFlow(
+  input: {
+    name: string;
+    flowType?: FlowCategoryType;
+    triggerEvent?: DripTriggerEvent;
+    description?: string;
+    duplicateFromFlowId?: string;
+  },
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const id = `flow_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+
+  await sql`
+    INSERT INTO drip_flows (
+      id, workspace_id, trigger_event, flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
+    ) VALUES (
+      ${id},
+      ${workspaceId},
+      ${input.triggerEvent ?? "custom"},
+      ${input.flowType ?? "custom"},
+      ${input.name.trim()},
+      ${input.description?.trim() ?? "Custom automated WhatsApp flow."},
+      false,
+      '[]'::jsonb,
+      true,
+      ${now}
+    )
+  `;
+
+  if (input.duplicateFromFlowId) {
+    const sourceSteps = await sql`
+      SELECT * FROM drip_steps WHERE flow_id = ${input.duplicateFromFlowId} ORDER BY step_order ASC
+    `;
+    const idMap = new Map<string, string>();
+    for (let i = 0; i < sourceSteps.length; i++) {
+      const oldId = sourceSteps[i].id as string;
+      const newStepId = `step_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+      idMap.set(oldId, newStepId);
+    }
+    for (let i = 0; i < sourceSteps.length; i++) {
+      const s = sourceSteps[i];
+      const newStepId = idMap.get(s.id as string)!;
+      const mappedParent = s.parent_step_id
+        ? (idMap.get(s.parent_step_id as string) ?? null)
+        : null;
+      await sql`
+        INSERT INTO drip_steps (
+          id, workspace_id, flow_id, step_order, node_type, parent_step_id, branch_key, branch_options,
+          template_name, delay_value, delay_unit, timing_direction, recipient_type,
+          variable_mappings, enabled, created_at
+        ) VALUES (
+          ${newStepId},
+          ${workspaceId},
+          ${id},
+          ${i + 1},
+          ${(s.node_type as string) === "BRANCH" ? "BRANCH" : "MESSAGE"},
+          ${mappedParent},
+          ${(s.branch_key as string | null) ?? null},
+          ${JSON.stringify(s.branch_options ?? [])}::jsonb,
+          ${s.template_name as string},
+          ${Number(s.delay_value)},
+          ${s.delay_unit as string},
+          ${s.timing_direction as string},
+          ${(s.recipient_type as string) || "PATIENT"},
+          ${JSON.stringify(s.variable_mappings ?? {})}::jsonb,
+          ${Boolean(s.enabled)},
+          ${now}
+        )
+      `;
+    }
+  }
+
+  return { id, flows: await pgGetFlowsWithStats(workspaceId) };
+}
+
+export async function pgDeleteCustomFlow(
+  flowId: string,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`DELETE FROM drip_flows WHERE id = ${flowId} AND workspace_id = ${workspaceId} AND is_core = false`;
+  return pgGetFlowsWithStats(workspaceId);
+}
+
+export async function pgSaveFlow(
+  flowIdOrTrigger: string,
+  patch: {
+    name?: string;
+    triggerEvent?: DripTriggerEvent;
+    triggerConfig?: TriggerConfig;
+    triggerX?: number | null;
+    triggerY?: number | null;
+    flowEdges?: FlowEdgeConfig[];
+    enabled?: boolean;
+    menuShortcuts?: MenuShortcutItem[];
+    steps?: Partial<DbDripStep>[];
+  },
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const flowRows = await sql`
+    SELECT id FROM drip_flows
+    WHERE workspace_id = ${workspaceId} AND (id = ${flowIdOrTrigger} OR trigger_event = ${flowIdOrTrigger})
+    ORDER BY is_core DESC LIMIT 1
+  `;
+  if (flowRows.length === 0) return null;
+  const flowId = flowRows[0].id as string;
+
+  if (typeof patch.enabled === "boolean") {
+    await sql`UPDATE drip_flows SET enabled = ${patch.enabled} WHERE id = ${flowId}`;
+  }
+  if (typeof patch.name === "string" && patch.name.trim()) {
+    await sql`UPDATE drip_flows SET name = ${patch.name.trim()} WHERE id = ${flowId}`;
+  }
+  if (typeof patch.triggerEvent === "string" && patch.triggerEvent.trim()) {
+    await sql`UPDATE drip_flows SET trigger_event = ${patch.triggerEvent.trim()} WHERE id = ${flowId}`;
+  }
+  if (patch.triggerConfig && typeof patch.triggerConfig === "object") {
+    await sql`
+      UPDATE drip_flows
+      SET trigger_config = ${JSON.stringify(patch.triggerConfig)}::jsonb
+      WHERE id = ${flowId}
+    `;
+  }
+  if (typeof patch.triggerX === "number" && typeof patch.triggerY === "number") {
+    await sql`
+      UPDATE drip_flows
+      SET trigger_x = ${patch.triggerX}, trigger_y = ${patch.triggerY}
+      WHERE id = ${flowId}
+    `;
+  }
+  if (Array.isArray(patch.flowEdges)) {
+    await sql`
+      UPDATE drip_flows
+      SET flow_edges = ${JSON.stringify(patch.flowEdges)}::jsonb
+      WHERE id = ${flowId}
+    `;
+    await sql`DELETE FROM drip_edges WHERE flow_id = ${flowId}`;
+    const edgeNow = new Date().toISOString();
+    for (let idx = 0; idx < patch.flowEdges.length; idx++) {
+      const e = patch.flowEdges[idx];
+      const edgeId =
+        e.id ||
+        `edge_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      await sql`
+        INSERT INTO drip_edges (
+          id, flow_id, source_node_id, target_node_id, branch_key, branch_label, trigger_type, created_at
+        ) VALUES (
+          ${edgeId},
+          ${flowId},
+          ${e.source},
+          ${e.target},
+          ${e.branch_key ?? null},
+          ${e.branch_label ?? null},
+          ${e.trigger_type ?? null},
+          ${edgeNow}
+        )
+      `;
+    }
+  }
+  if (Array.isArray(patch.menuShortcuts)) {
+    await sql`
+      UPDATE drip_flows
+      SET menu_shortcuts = ${JSON.stringify(patch.menuShortcuts)}::jsonb
+      WHERE id = ${flowId}
+    `;
+  }
+
+  if (Array.isArray(patch.steps)) {
+    await sql`DELETE FROM drip_steps WHERE flow_id = ${flowId}`;
+    const now = new Date().toISOString();
+
+    for (let idx = 0; idx < patch.steps.length; idx++) {
+      const s = patch.steps[idx];
+      const id =
+        s.id ??
+        `step_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const timingMode: TimingMode =
+        s.timing_mode ??
+        (s.timing_direction === "before"
+          ? "BEFORE_APPOINTMENT"
+          : s.timing_direction === "after"
+            ? "DELAY_AFTER_TRIGGER"
+            : "IMMEDIATE");
+      const timingDirection =
+        timingMode === "BEFORE_APPOINTMENT"
+          ? "before"
+          : timingMode === "DELAY_AFTER_TRIGGER"
+            ? "after"
+            : "immediate";
+
+      await sql`
+        INSERT INTO drip_steps (
+          id, workspace_id, flow_id, step_order, node_type, trigger_type, event_key, keyword,
+          fixed_datetime, prompt_text, parent_step_id, branch_key, branch_options,
+          template_name, delay_value, delay_unit, timing_direction, timing_mode, send_window,
+          recipient_type, variable_mappings, position_x, position_y, enabled, created_at
+        ) VALUES (
+          ${id},
+          ${workspaceId},
+          ${flowId},
+          ${idx + 1},
+          ${s.node_type ?? "MESSAGE"},
+          ${s.trigger_type ?? null},
+          ${s.event_key ?? null},
+          ${s.keyword ?? null},
+          ${s.fixed_datetime ?? null},
+          ${s.prompt_text ?? null},
+          ${s.parent_step_id ?? null},
+          ${s.branch_key ?? null},
+          ${JSON.stringify(s.branch_options ?? [])}::jsonb,
+          ${(s.template_name ?? "").trim()},
+          ${Math.max(0, Number(s.delay_value ?? 0))},
+          ${s.delay_unit ?? "minutes"},
+          ${timingDirection},
+          ${timingMode},
+          ${s.send_window ?? "ANYTIME"},
+          ${s.recipient_type === "DOCTOR" ? "DOCTOR" : "PATIENT"},
+          ${JSON.stringify(s.variable_mappings ?? {})}::jsonb,
+          ${typeof s.position_x === "number" ? s.position_x : null},
+          ${typeof s.position_y === "number" ? s.position_y : null},
+          ${s.enabled ?? true},
+          ${s.created_at ?? now}
+        )
+      `;
+    }
+  }
+
+  return pgGetFlowsWithStats();
+}
+
+export async function pgDeleteStep(
+  triggerEvent: DripTriggerEvent,
+  stepId: string,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const flowRows = await sql`
+    SELECT id FROM drip_flows WHERE workspace_id = ${workspaceId} AND trigger_event = ${triggerEvent} LIMIT 1
+  `;
+  if (flowRows.length === 0) return null;
+  const flowId = flowRows[0].id as string;
+
+  await sql`
+    DELETE FROM drip_steps WHERE id = ${stepId} AND flow_id = ${flowId}
+  `;
+
+  const remaining = await sql`
+    SELECT id FROM drip_steps WHERE flow_id = ${flowId} ORDER BY step_order ASC
+  `;
+  for (let i = 0; i < remaining.length; i++) {
+    await sql`
+      UPDATE drip_steps SET step_order = ${i + 1} WHERE id = ${remaining[i].id}
+    `;
+  }
+
+  return pgGetFlowsWithStats(workspaceId);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Patients, Appointments & Queue                                             */
+/* -------------------------------------------------------------------------- */
+
+export async function pgUpsertPatient(
+  input: {
+    name: string;
+    phone: string;
+    email: string;
+    customFields?: Record<string, unknown>;
+  },
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+): Promise<DbPatient> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const normalizedPhone = normalizeWhatsAppPhone(input.phone);
+  const now = new Date().toISOString();
+
+  const existing = await sql`
+    SELECT id, name, phone, email, referral_code, last_visit_at, created_at
+    FROM patients
+    WHERE workspace_id = ${workspaceId} AND phone = ${normalizedPhone}
+    LIMIT 1
+  `;
+
+  if (existing.length > 0) {
+    const row = existing[0];
+    await sql`
+      UPDATE patients
+      SET name = ${input.name.trim()},
+          email = ${input.email.trim()},
+          last_visit_at = ${now}
+      WHERE id = ${row.id}
+    `;
+    return {
+      id: row.id as string,
+      workspace_id: workspaceId,
+      name: input.name.trim(),
+      phone: normalizedPhone,
+      email: input.email.trim(),
+      referral_code: row.referral_code as string,
+      last_visit_at: now,
+      created_at: row.created_at as string,
+    };
+  }
+
+  const id = `pat_${workspaceId}_${normalizedPhone}_${Date.now()}`;
+  const prefix = input.name
+    .replace(/[^a-zA-Z]/g, "")
+    .slice(0, 3)
+    .toUpperCase()
+    .padEnd(3, "X");
+  const referralCode = `VIP-Card-${prefix}${normalizedPhone.slice(-4)}`;
+
+  await sql`
+    INSERT INTO patients (
+      id, workspace_id, name, phone, email, referral_code, custom_fields, last_visit_at, created_at
+    )
+    VALUES (
+      ${id}, ${workspaceId}, ${input.name.trim()}, ${normalizedPhone}, ${input.email.trim()},
+      ${referralCode}, ${JSON.stringify(input.customFields ?? {})}::jsonb, ${now}, ${now}
+    )
+  `;
+
+  return {
+    id,
+    workspace_id: workspaceId,
+    name: input.name.trim(),
+    phone: normalizedPhone,
+    email: input.email.trim(),
+    referral_code: referralCode,
+    last_visit_at: now,
+    created_at: now,
+  };
+}
+
+export async function pgUpdatePatientDripOptIn(
+  rawPhone: string,
+  optIn: boolean,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const phone = normalizeWhatsAppPhone(rawPhone);
+  await sql`
+    UPDATE patients SET drip_opt_in = ${optIn}
+    WHERE workspace_id = ${workspaceId} AND phone = ${phone}
+  `;
+}
+
+export async function pgIsPatientOptedIn(patientId: string): Promise<boolean> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT drip_opt_in FROM patients WHERE id = ${patientId} LIMIT 1
+  `;
+  if (rows.length === 0) return true;
+  return rows[0].drip_opt_in !== false;
+}
+
+export async function pgIsSlotBooked(
+  dateKey: string,
+  slotTime: string,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+): Promise<boolean> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id FROM appointments
+    WHERE workspace_id = ${workspaceId}
+      AND appointment_date = ${dateKey}
+      AND slot_time = ${slotTime}
+      AND status != 'cancelled'
+    LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
+export async function pgInsertAppointment(appt: DbAppointment): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const wsId = appt.workspace_id ?? DEFAULT_WORKSPACE_ID;
+  await sql`
+    INSERT INTO appointments (
+      id, workspace_id, patient_id, appointment_date, slot_time, status,
+      treatment_reason, referred_by_code, notes, drip_notes, custom_fields, created_at
+    ) VALUES (
+      ${appt.id},
+      ${wsId},
+      ${appt.patient_id},
+      ${appt.appointment_date},
+      ${appt.slot_time},
+      ${appt.status},
+      ${appt.treatment_reason ?? "General Consultation"},
+      ${appt.referred_by_code},
+      ${appt.notes},
+      ${appt.drip_notes ?? null},
+      ${JSON.stringify(appt.custom_fields ?? {})}::jsonb,
+      ${appt.created_at}
+    )
+  `;
+}
+
+export async function pgGetAppointmentWithPatient(id: string): Promise<{
+  appointment: DbAppointment;
+  patient: DbPatient | null;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT * FROM appointments WHERE id = ${id} LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  const appt: DbAppointment = {
+    id: r.id as string,
+    patient_id: r.patient_id as string,
+    appointment_date: r.appointment_date as string,
+    slot_time: r.slot_time as string,
+    status: r.status as DbAppointment["status"],
+    referred_by_code: (r.referred_by_code as string | null) ?? null,
+    notes: (r.notes as string | null) ?? null,
+    drip_notes: (r.drip_notes as string | null) ?? null,
+    created_at: r.created_at as string,
+  };
+
+  const pRows = await sql`
+    SELECT * FROM patients WHERE id = ${appt.patient_id} LIMIT 1
+  `;
+  const patient =
+    pRows.length > 0
+      ? ({
+          id: pRows[0].id as string,
+          name: pRows[0].name as string,
+          phone: pRows[0].phone as string,
+          email: pRows[0].email as string,
+          referral_code: pRows[0].referral_code as string,
+          created_at: pRows[0].created_at as string,
+        } satisfies DbPatient)
+      : null;
+
+  return { appointment: appt, patient };
+}
+
+export async function pgFindLatestAppointmentByPhone(
+  rawPhone: string,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+): Promise<{ appointment: DbAppointment; patient: DbPatient } | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const phone = normalizeWhatsAppPhone(rawPhone);
+  const pRows = await sql`
+    SELECT * FROM patients
+    WHERE workspace_id = ${workspaceId} AND phone = ${phone}
+    LIMIT 1
+  `;
+  if (pRows.length === 0) return null;
+  const pRow = pRows[0];
+  const patient: DbPatient = {
+    id: pRow.id as string,
+    name: pRow.name as string,
+    phone: pRow.phone as string,
+    email: pRow.email as string,
+    referral_code: pRow.referral_code as string,
+    last_visit_at: (pRow.last_visit_at as string | null) ?? null,
+    created_at: pRow.created_at as string,
+  };
+
+  const aRows = await sql`
+    SELECT * FROM appointments
+    WHERE patient_id = ${patient.id}
+    ORDER BY created_at DESC
+    LIMIT 1
+  `;
+  if (aRows.length === 0) return null;
+  const r = aRows[0];
+  const appointment: DbAppointment = {
+    id: r.id as string,
+    patient_id: r.patient_id as string,
+    appointment_date: r.appointment_date as string,
+    slot_time: r.slot_time as string,
+    status: r.status as DbAppointment["status"],
+    treatment_reason: (r.treatment_reason as string | null) ?? null,
+    referred_by_code: (r.referred_by_code as string | null) ?? null,
+    notes: (r.notes as string | null) ?? null,
+    drip_notes: (r.drip_notes as string | null) ?? null,
+    created_at: r.created_at as string,
+  };
+  return { appointment, patient };
+}
+
+export async function pgUpdateAppointmentStatus(
+  id: string,
+  status: DbAppointment["status"]
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`UPDATE appointments SET status = ${status} WHERE id = ${id}`;
+}
+
+export async function pgCancelPendingQueueForAppointment(
+  appointmentId: string
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE whatsapp_queue
+    SET status = 'cancelled'
+    WHERE appointment_id = ${appointmentId} AND status = 'pending'
+  `;
+}
+
+export async function pgUpsertQueueItem(
+  item: DbWhatsAppQueueItem
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const normalizedPhone = normalizeWhatsAppPhone(item.phone);
+  await sql`
+    INSERT INTO whatsapp_queue (
+      id, workspace_id, appointment_id, patient_id, flow_id, drip_step_id, recipient_type, patient_name,
+      phone, template_name, template_params, scheduled_at, sent_at, status,
+      delivery_status, meta_message_id, error_message, admin_note, created_at
+    ) VALUES (
+      ${item.id},
+      ${item.workspace_id ?? DEFAULT_WORKSPACE_ID},
+      ${item.appointment_id},
+      ${item.patient_id ?? null},
+      ${item.flow_id ?? null},
+      ${item.drip_step_id ?? null},
+      ${item.recipient_type ?? "PATIENT"},
+      ${item.patient_name ?? null},
+      ${normalizedPhone},
+      ${item.template_name},
+      ${JSON.stringify(item.template_params ?? [])}::jsonb,
+      ${item.scheduled_at},
+      ${item.sent_at ?? null},
+      ${item.status},
+      ${item.delivery_status ?? null},
+      ${item.meta_message_id ?? null},
+      ${item.error_message},
+      ${item.admin_note ?? null},
+      ${item.created_at}
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      sent_at = EXCLUDED.sent_at,
+      status = EXCLUDED.status,
+      delivery_status = EXCLUDED.delivery_status,
+      meta_message_id = EXCLUDED.meta_message_id,
+      error_message = EXCLUDED.error_message,
+      admin_note = COALESCE(EXCLUDED.admin_note, whatsapp_queue.admin_note)
+  `;
+}
+
+function mapQueueRow(r: Record<string, unknown>): DbWhatsAppQueueItem {
+  return {
+    id: r.id as string,
+    workspace_id: (r.workspace_id as string | null) ?? DEFAULT_WORKSPACE_ID,
+    appointment_id: r.appointment_id as string,
+    patient_id: (r.patient_id as string | null) ?? null,
+    flow_id: (r.flow_id as string | null) ?? null,
+    drip_step_id: (r.drip_step_id as string | null) ?? null,
+    recipient_type:
+      (r.recipient_type as RecipientType) === "DOCTOR" ? "DOCTOR" : "PATIENT",
+    patient_name: (r.patient_name as string | null) ?? undefined,
+    phone: r.phone as string,
+    template_name: r.template_name as string,
+    template_params: Array.isArray(r.template_params)
+      ? (r.template_params as string[])
+      : [],
+    scheduled_at: r.scheduled_at as string,
+    sent_at: (r.sent_at as string | null) ?? null,
+    status: r.status as DbWhatsAppQueueItem["status"],
+    delivery_status:
+      (r.delivery_status as DbWhatsAppQueueItem["delivery_status"]) ?? null,
+    meta_message_id: (r.meta_message_id as string | null) ?? null,
+    error_message: (r.error_message as string | null) ?? null,
+    admin_note: (r.admin_note as string | null) ?? null,
+    created_at: r.created_at as string,
+  };
+}
+
+export async function pgListQueueItems(
+  appointmentId?: string,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+): Promise<DbWhatsAppQueueItem[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = appointmentId
+    ? await sql`
+        SELECT * FROM whatsapp_queue
+        WHERE workspace_id = ${workspaceId} AND appointment_id = ${appointmentId}
+        ORDER BY scheduled_at ASC
+      `
+    : await sql`
+        SELECT * FROM whatsapp_queue
+        WHERE workspace_id = ${workspaceId}
+        ORDER BY created_at DESC
+      `;
+  return rows.map((r) => mapQueueRow(r as Record<string, unknown>));
+}
+
+export async function pgGetQueueItem(
+  id: string
+): Promise<DbWhatsAppQueueItem | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT * FROM whatsapp_queue WHERE id = ${id} LIMIT 1
+  `;
+  return rows.length > 0
+    ? mapQueueRow(rows[0] as Record<string, unknown>)
+    : null;
+}
+
+export async function pgListDuePendingQueueItems(
+  nowIso: string
+): Promise<DbWhatsAppQueueItem[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT * FROM whatsapp_queue
+    WHERE status = 'pending' AND scheduled_at <= ${nowIso}
+    ORDER BY scheduled_at ASC
+  `;
+  return rows.map((r) => mapQueueRow(r as Record<string, unknown>));
+}
+
+export async function pgUpdateQueueNote(
+  id: string,
+  adminNote: string
+): Promise<DbWhatsAppQueueItem | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    UPDATE whatsapp_queue
+    SET admin_note = ${adminNote}
+    WHERE id = ${id}
+    RETURNING *
+  `;
+  return rows.length > 0
+    ? mapQueueRow(rows[0] as Record<string, unknown>)
+    : null;
+}
+
+export async function pgMarkDeliveryStatusByWamid(
+  wamid: string,
+  deliveryStatus: "sent" | "delivered" | "read" | "failed"
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  if (deliveryStatus === "failed") {
+    await sql`
+      UPDATE whatsapp_queue
+      SET delivery_status = 'failed', status = 'failed'
+      WHERE meta_message_id = ${wamid}
+    `;
+  } else {
+    await sql`
+      UPDATE whatsapp_queue
+      SET delivery_status = ${deliveryStatus}
+      WHERE meta_message_id = ${wamid}
+    `;
+  }
+}
+
+export async function pgUpdateAppointmentDripNotes(
+  appointmentId: string,
+  dripNotes: string
+): Promise<boolean> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    UPDATE appointments
+    SET drip_notes = ${dripNotes}
+    WHERE id = ${appointmentId}
+    RETURNING id
+  `;
+  return rows.length > 0;
+}
+
+export async function pgGetTrackerCampaigns(
+  appointmentIdFilter?: string | null,
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const queueRows = appointmentIdFilter
+    ? await sql`
+        SELECT * FROM whatsapp_queue
+        WHERE workspace_id = ${workspaceId} AND appointment_id = ${appointmentIdFilter}
+        ORDER BY scheduled_at ASC
+      `
+    : await sql`
+        SELECT * FROM whatsapp_queue
+        WHERE workspace_id = ${workspaceId}
+        ORDER BY scheduled_at ASC
+      `;
+
+  const apptRows = appointmentIdFilter
+    ? await sql`
+        SELECT a.*, p.name AS p_name, p.phone AS p_phone, p.email AS p_email
+        FROM appointments a
+        LEFT JOIN patients p ON p.id = a.patient_id
+        WHERE a.workspace_id = ${workspaceId} AND a.id = ${appointmentIdFilter}
+      `
+    : await sql`
+        SELECT a.*, p.name AS p_name, p.phone AS p_phone, p.email AS p_email
+        FROM appointments a
+        LEFT JOIN patients p ON p.id = a.patient_id
+        WHERE a.workspace_id = ${workspaceId}
+          AND EXISTS (SELECT 1 FROM whatsapp_queue q WHERE q.appointment_id = a.id)
+        ORDER BY a.appointment_date DESC, a.created_at DESC
+      `;
+
+  const apptMap = new Map<string, Record<string, unknown>>();
+  for (const r of apptRows) {
+    apptMap.set(r.id as string, r as Record<string, unknown>);
+  }
+
+  const byAppt = new Map<string, DbWhatsAppQueueItem[]>();
+  for (const r of queueRows) {
+    const item = mapQueueRow(r as Record<string, unknown>);
+    const list = byAppt.get(item.appointment_id) ?? [];
+    list.push(item);
+    byAppt.set(item.appointment_id, list);
+  }
+  for (const apptId of apptMap.keys()) {
+    if (!byAppt.has(apptId)) byAppt.set(apptId, []);
+  }
+
+  return Array.from(byAppt.entries()).map(([apptId, steps]) => {
+    const appt = apptMap.get(apptId);
+    const sentCount = steps.filter((s) => s.status === "sent").length;
+    const pendingCount = steps.filter((s) => s.status === "pending").length;
+    const failedCount = steps.filter((s) => s.status === "failed").length;
+    const cancelledCount = steps.filter((s) => s.status === "cancelled").length;
+
+    return {
+      appointment_id: apptId,
+      patient_id:
+        (appt?.patient_id as string) ?? steps[0]?.patient_id ?? "",
+      patient_name:
+        (appt?.p_name as string) ?? steps[0]?.patient_name ?? "Patient",
+      phone: (appt?.p_phone as string) ?? steps[0]?.phone ?? "",
+      email: (appt?.p_email as string) ?? "",
+      appointment_date: (appt?.appointment_date as string) ?? "",
+      slot_time: (appt?.slot_time as string) ?? "",
+      appointment_status: (appt?.status as string) ?? "scheduled",
+      drip_notes: (appt?.drip_notes as string) ?? "",
+      summary: { sentCount, pendingCount, failedCount, cancelledCount },
+      steps,
+    };
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* WhatsApp Settings                                                          */
+/* -------------------------------------------------------------------------- */
+
+export async function pgGetDoctorAlertPhone(): Promise<string> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT doctor_alert_phone FROM clinic_settings WHERE id = 'default' LIMIT 1
+  `;
+  const raw =
+    (rows[0]?.doctor_alert_phone as string | undefined) ||
+    process.env.DEFAULT_ALERT_PHONE ||
+    process.env.DOCTOR_ALERT_PHONE ||
+    process.env.DOCTOR_WHATSAPP_NUMBER ||
+    "919893130360";
+  return normalizeWhatsAppPhone(raw);
+}
+
+export async function pgGetWaSettings(): Promise<ServerWhatsAppSettings> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const [waRows, clinicPhone] = await Promise.all([
+    sql`
+      SELECT waba_id, phone_number_id, doctor_alert_number, default_country_code
+      FROM whatsapp_settings WHERE id = 'default' LIMIT 1
+    `,
+    pgGetDoctorAlertPhone(),
+  ]);
+  const r = waRows[0];
+  return {
+    wabaId: (r?.waba_id as string | null) ?? undefined,
+    phoneNumberId: (r?.phone_number_id as string | null) ?? undefined,
+    doctorAlertNumber:
+      (r?.doctor_alert_number as string | null) ?? clinicPhone,
+    defaultCountryCode: (r?.default_country_code as string | null) ?? undefined,
+  };
+}
+
+export async function pgSaveWaSettings(
+  settings: ServerWhatsAppSettings
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const now = new Date().toISOString();
+  const normalizedDoctorPhone = settings.doctorAlertNumber
+    ? normalizeWhatsAppPhone(settings.doctorAlertNumber)
+    : null;
+
+  await sql`
+    INSERT INTO whatsapp_settings (
+      id, waba_id, phone_number_id, doctor_alert_number, default_country_code, updated_at
+    ) VALUES (
+      'default',
+      ${settings.wabaId ?? null},
+      ${settings.phoneNumberId ?? null},
+      ${normalizedDoctorPhone},
+      ${settings.defaultCountryCode ?? null},
+      ${now}
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      waba_id = EXCLUDED.waba_id,
+      phone_number_id = EXCLUDED.phone_number_id,
+      doctor_alert_number = EXCLUDED.doctor_alert_number,
+      default_country_code = EXCLUDED.default_country_code,
+      updated_at = EXCLUDED.updated_at
+  `;
+
+  if (normalizedDoctorPhone) {
+    await sql`
+      INSERT INTO clinic_settings (id, doctor_alert_phone, updated_at)
+      VALUES ('default', ${normalizedDoctorPhone}, ${now})
+      ON CONFLICT (id) DO UPDATE SET
+        doctor_alert_phone = EXCLUDED.doctor_alert_phone,
+        updated_at = EXCLUDED.updated_at
+    `;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* CRM Appointments & Patients (Persistent Postgres Queries)                  */
+/* -------------------------------------------------------------------------- */
+
+export async function pgListAppointmentsWithPatients(
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const rows = await sql`
+    SELECT a.*, p.name AS p_name, p.phone AS p_phone, p.email AS p_email
+    FROM appointments a
+    LEFT JOIN patients p ON p.id = a.patient_id
+    WHERE a.workspace_id = ${workspaceId}
+    ORDER BY a.created_at DESC
+  `;
+
+  const queueRows = await sql`
+    SELECT appointment_id, status FROM whatsapp_queue WHERE workspace_id = ${workspaceId}
+  `;
+  const summaryMap = new Map<
+    string,
+    { sentCount: number; pendingCount: number; failedCount: number }
+  >();
+  for (const q of queueRows) {
+    const apptId = q.appointment_id as string;
+    const entry = summaryMap.get(apptId) ?? {
+      sentCount: 0,
+      pendingCount: 0,
+      failedCount: 0,
+    };
+    if (q.status === "sent") entry.sentCount += 1;
+    else if (q.status === "pending") entry.pendingCount += 1;
+    else if (q.status === "failed") entry.failedCount += 1;
+    summaryMap.set(apptId, entry);
+  }
+
+  return rows.map((r) => ({
+    id: r.id as string,
+    patient_id: r.patient_id as string,
+    appointment_date: r.appointment_date as string,
+    slot_time: r.slot_time as string,
+    status: r.status as DbAppointment["status"],
+    treatment_reason:
+      (r.treatment_reason as string | null) ?? "General Dental Consultation",
+    notes: (r.notes as string | null) ?? "",
+    drip_notes: (r.drip_notes as string | null) ?? "",
+    created_at: r.created_at as string,
+    patient_name: (r.p_name as string | null) ?? "Patient",
+    patient_phone: (r.p_phone as string | null) ?? "",
+    patient_email: (r.p_email as string | null) ?? "",
+    dripSummary: summaryMap.get(r.id as string) ?? {
+      sentCount: 0,
+      pendingCount: 0,
+      failedCount: 0,
+    },
+  }));
+}
+
+export async function pgPatchAppointment(
+  id: string,
+  patch: {
+    notes?: string;
+    appointment_date?: string;
+    slot_time?: string;
+    status?: DbAppointment["status"];
+  }
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const existing = await sql`SELECT * FROM appointments WHERE id = ${id} LIMIT 1`;
+  if (existing.length === 0) return null;
+  const cur = existing[0];
+
+  await sql`
+    UPDATE appointments
+    SET notes = ${patch.notes !== undefined ? patch.notes : (cur.notes as string | null)},
+        appointment_date = ${patch.appointment_date ?? (cur.appointment_date as string)},
+        slot_time = ${patch.slot_time ?? (cur.slot_time as string)},
+        status = ${patch.status ?? (cur.status as string)}
+    WHERE id = ${id}
+  `;
+
+  return true;
+}
+
+export async function pgListPatientsWithHistory(
+  workspaceId: string = DEFAULT_WORKSPACE_ID
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const patientRows = await sql`
+    SELECT * FROM patients
+    WHERE workspace_id = ${workspaceId}
+    ORDER BY COALESCE(last_visit_at, created_at) DESC
+  `;
+  const apptRows = await sql`
+    SELECT * FROM appointments
+    WHERE workspace_id = ${workspaceId}
+    ORDER BY appointment_date DESC, created_at DESC
+  `;
+  const queueRows = await sql`
+    SELECT appointment_id, status FROM whatsapp_queue
+    WHERE workspace_id = ${workspaceId}
+  `;
+
+  const dripByAppt = new Map<
+    string,
+    { sentCount: number; pendingCount: number; failedCount: number }
+  >();
+  for (const q of queueRows) {
+    const apptId = q.appointment_id as string;
+    const entry = dripByAppt.get(apptId) ?? {
+      sentCount: 0,
+      pendingCount: 0,
+      failedCount: 0,
+    };
+    if (q.status === "sent") entry.sentCount += 1;
+    else if (q.status === "pending") entry.pendingCount += 1;
+    else if (q.status === "failed") entry.failedCount += 1;
+    dripByAppt.set(apptId, entry);
+  }
+
+  const apptsByPatient = new Map<string, Record<string, unknown>[]>();
+  for (const a of apptRows) {
+    const pid = a.patient_id as string;
+    const list = apptsByPatient.get(pid) ?? [];
+    list.push(a as Record<string, unknown>);
+    apptsByPatient.set(pid, list);
+  }
+
+  return patientRows.map((p) => {
+    const pid = p.id as string;
+    const visits = (apptsByPatient.get(pid) ?? []).map((a) => ({
+      id: a.id as string,
+      appointment_date: a.appointment_date as string,
+      slot_time: a.slot_time as string,
+      status: a.status as string,
+      treatment_reason:
+        (a.treatment_reason as string | null) ?? "General Dental Consultation",
+      notes: (a.notes as string | null) ?? "",
+      drip_notes: (a.drip_notes as string | null) ?? "",
+      created_at: a.created_at as string,
+      dripSummary: dripByAppt.get(a.id as string) ?? {
+        sentCount: 0,
+        pendingCount: 0,
+        failedCount: 0,
+      },
+    }));
+
+    const totalVisits = visits.length;
+    const tags: string[] = [];
+    if (totalVisits >= 3) {
+      tags.push("VIP", "Follow-Up");
+    } else if (totalVisits === 2) {
+      tags.push("Follow-Up");
+    } else {
+      tags.push("New Patient");
+    }
+
+    return {
+      id: pid,
+      name: p.name as string,
+      phone: p.phone as string,
+      email: p.email as string,
+      referral_code: p.referral_code as string,
+      created_at: p.created_at as string,
+      last_visit_at: (p.last_visit_at as string | null) ?? null,
+      totalVisits,
+      lastVisitDate:
+        visits[0]?.appointment_date ??
+        ((p.last_visit_at as string | null) || (p.created_at as string)).slice(
+          0,
+          10
+        ),
+      tags,
+      visits,
+    };
+  });
+}
+
+/* --- Flow Events Registry --- */
+
+export async function pgListFlowEvents(
+  workspaceId?: string | null
+): Promise<FlowEventItem[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, key, label, description, is_system, created_at
+    FROM flow_events
+    ORDER BY is_system DESC, created_at ASC
+  `;
+  const statusRows =
+    workspaceId && workspaceId !== "all"
+      ? await sql`
+          SELECT s.id, s.workspace_id, s.key, s.label, s.description, s.is_system, s.created_at, w.name AS workspace_name
+          FROM appointment_statuses s
+          LEFT JOIN workspaces w ON w.id = s.workspace_id
+          WHERE s.workspace_id IS NULL OR s.workspace_id = ${workspaceId}
+          ORDER BY s.sort_order ASC, s.created_at ASC
+        `
+      : await sql`
+          SELECT s.id, s.workspace_id, s.key, s.label, s.description, s.is_system, s.created_at, w.name AS workspace_name
+          FROM appointment_statuses s
+          LEFT JOIN workspaces w ON w.id = s.workspace_id
+          ORDER BY s.sort_order ASC, s.created_at ASC
+        `;
+
+  const baseEvents: FlowEventItem[] = rows.map((r) => ({
+    id: r.id as string,
+    key: r.key as string,
+    label: r.label as string,
+    description: (r.description as string | null) ?? null,
+    is_system: Boolean(r.is_system),
+    created_at: r.created_at as string,
+  }));
+
+  const seenKeys = new Set(baseEvents.map((e) => e.key));
+  for (const st of statusRows) {
+    const statusEventKey = `status:${st.key as string}`;
+    if (!seenKeys.has(statusEventKey)) {
+      seenKeys.add(statusEventKey);
+      const wsSuffix = st.workspace_name ? ` [${st.workspace_name as string}]` : "";
+      baseEvents.push({
+        id: `evt_st_${st.id as string}`,
+        key: statusEventKey,
+        label: `Status: ${st.label as string}${wsSuffix}`,
+        description:
+          (st.description as string | null) ??
+          `Fires when SUPER_ADMIN marks an appointment as ${st.key as string}.`,
+        is_system: Boolean(st.is_system),
+        created_at: st.created_at as string,
+      });
+    }
+  }
+
+  return baseEvents;
+}
+
+export async function pgCreateFlowEvent(input: {
+  key: string;
+  label: string;
+  description?: string | null;
+}): Promise<FlowEventItem> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const id = `evt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO flow_events (id, key, label, description, is_system, created_at)
+    VALUES (${id}, ${input.key}, ${input.label}, ${input.description ?? null}, false, ${now})
+  `;
+  return {
+    id,
+    key: input.key,
+    label: input.label,
+    description: input.description ?? null,
+    is_system: false,
+    created_at: now,
+  };
+}
+
+export async function pgDeleteFlowEvent(id: string): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`DELETE FROM flow_events WHERE id = ${id} AND is_system = false`;
+}
+
+/* --- Stateful Patient Flow Sessions --- */
+
+export async function pgUpsertPatientFlowSession(
+  session: PatientFlowSession
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`
+    INSERT INTO patient_flow_sessions (
+      id, appointment_id, patient_id, patient_phone, flow_id,
+      current_node_id, status, context_json, created_at, updated_at
+    ) VALUES (
+      ${session.id},
+      ${session.appointment_id ?? null},
+      ${session.patient_id},
+      ${session.patient_phone},
+      ${session.flow_id},
+      ${session.current_node_id},
+      ${session.status},
+      ${JSON.stringify(session.context_json ?? {})}::jsonb,
+      ${session.created_at},
+      ${session.updated_at}
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      current_node_id = EXCLUDED.current_node_id,
+      status = EXCLUDED.status,
+      context_json = EXCLUDED.context_json,
+      updated_at = EXCLUDED.updated_at
+  `;
+}
+
+export async function pgGetActivePatientFlowSession(
+  phone: string
+): Promise<PatientFlowSession | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const normalized = normalizeWhatsAppPhone(phone);
+  const rows = await sql`
+    SELECT id, appointment_id, patient_id, patient_phone, flow_id,
+           current_node_id, status, context_json, created_at, updated_at
+    FROM patient_flow_sessions
+    WHERE patient_phone = ${normalized} AND status = 'WAITING_REPLY'
+    ORDER BY updated_at DESC
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id as string,
+    appointment_id: (r.appointment_id as string | null) ?? null,
+    patient_id: r.patient_id as string,
+    patient_phone: r.patient_phone as string,
+    flow_id: r.flow_id as string,
+    current_node_id: r.current_node_id as string,
+    status: r.status as "WAITING_REPLY" | "COMPLETED",
+    context_json: (r.context_json ?? {}) as Record<string, unknown>,
+    created_at: r.created_at as string,
+    updated_at: r.updated_at as string,
+  };
+}
+
+export async function pgGetPatientById(
+  id: string
+): Promise<DbPatient | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, workspace_id, name, phone, email, referral_code, drip_opt_in, custom_fields, last_visit_at, created_at
+    FROM patients
+    WHERE id = ${id}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const p = rows[0];
+  return {
+    id: p.id as string,
+    workspace_id: p.workspace_id as string,
+    name: p.name as string,
+    phone: p.phone as string,
+    email: p.email as string,
+    referral_code: p.referral_code as string,
+    drip_opt_in: p.drip_opt_in !== false,
+    custom_fields: (p.custom_fields ?? {}) as Record<string, unknown>,
+    last_visit_at: (p.last_visit_at as string | null) ?? null,
+    created_at: p.created_at as string,
+  };
+}
+
+export async function pgFindPatientByPhone(
+  phone: string
+): Promise<DbPatient | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const normalized = normalizeWhatsAppPhone(phone);
+  const rows = await sql`
+    SELECT id, workspace_id, name, phone, email, referral_code, drip_opt_in, custom_fields, last_visit_at, created_at
+    FROM patients
+    WHERE phone = ${normalized}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const p = rows[0];
+  return {
+    id: p.id as string,
+    workspace_id: p.workspace_id as string,
+    name: p.name as string,
+    phone: p.phone as string,
+    email: p.email as string,
+    referral_code: p.referral_code as string,
+    drip_opt_in: p.drip_opt_in !== false,
+    custom_fields: (p.custom_fields ?? {}) as Record<string, unknown>,
+    last_visit_at: (p.last_visit_at as string | null) ?? null,
+    created_at: p.created_at as string,
+  };
+}
+
+export async function pgCompletePatientFlowSession(id: string): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE patient_flow_sessions
+    SET status = 'COMPLETED', updated_at = ${new Date().toISOString()}
+    WHERE id = ${id}
+  `;
+}
+
+/* --- Auth & Super Admin Helpers --- */
+
+export async function pgGetUserByEmail(email: string): Promise<{
+  id: string;
+  email: string;
+  name: string;
+  password_hash: string;
+  role: "SUPER_ADMIN" | "ADMIN" | "STAFF";
+  workspace_id: string | null;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, email, name, password_hash, role, workspace_id
+    FROM users
+    WHERE LOWER(email) = LOWER(${email.trim()})
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id as string,
+    email: r.email as string,
+    name: r.name as string,
+    password_hash: r.password_hash as string,
+    role: r.role as "SUPER_ADMIN" | "ADMIN" | "STAFF",
+    workspace_id: (r.workspace_id as string | null) ?? null,
+  };
+}
+
+export async function pgListAppointmentStatuses(
+  workspaceId?: string | null
+): Promise<AppointmentStatusItem[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows =
+    workspaceId && workspaceId !== "all"
+      ? await sql`
+          SELECT s.id, s.workspace_id, w.name AS workspace_name, s.key, s.label, s.color,
+                 s.description, s.is_system, s.sort_order, s.created_at
+          FROM appointment_statuses s
+          LEFT JOIN workspaces w ON w.id = s.workspace_id
+          WHERE s.workspace_id IS NULL OR s.workspace_id = ${workspaceId}
+          ORDER BY s.sort_order ASC, s.created_at ASC
+        `
+      : await sql`
+          SELECT s.id, s.workspace_id, w.name AS workspace_name, s.key, s.label, s.color,
+                 s.description, s.is_system, s.sort_order, s.created_at
+          FROM appointment_statuses s
+          LEFT JOIN workspaces w ON w.id = s.workspace_id
+          ORDER BY s.sort_order ASC, s.created_at ASC
+        `;
+  return rows.map((r) => ({
+    id: r.id as string,
+    workspace_id: (r.workspace_id as string | null) ?? null,
+    workspace_name: (r.workspace_name as string | null) ?? null,
+    key: r.key as string,
+    label: r.label as string,
+    color: ((r.color as StatusColor) || "blue") as StatusColor,
+    description: (r.description as string | null) ?? null,
+    is_system: Boolean(r.is_system),
+    sort_order: Number(r.sort_order ?? 10),
+    created_at: r.created_at as string,
+  }));
+}
+
+export async function pgCreateAppointmentStatus(input: {
+  workspaceId: string;
+  key: string;
+  label: string;
+  color: StatusColor;
+  description?: string | null;
+}): Promise<AppointmentStatusItem> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const id = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+  const maxRows = await sql`SELECT COALESCE(MAX(sort_order), 5) AS max_ord FROM appointment_statuses`;
+  const nextOrder = Number(maxRows[0]?.max_ord ?? 5) + 1;
+  await sql`
+    INSERT INTO appointment_statuses (id, workspace_id, key, label, color, description, is_system, sort_order, created_at)
+    VALUES (${id}, ${input.workspaceId}, ${input.key}, ${input.label}, ${input.color}, ${input.description ?? null}, false, ${nextOrder}, ${now})
+  `;
+  const wsRows = await sql`SELECT name FROM workspaces WHERE id = ${input.workspaceId} LIMIT 1`;
+  return {
+    id,
+    workspace_id: input.workspaceId,
+    workspace_name: (wsRows[0]?.name as string | null) ?? null,
+    key: input.key,
+    label: input.label,
+    color: input.color,
+    description: input.description ?? null,
+    is_system: false,
+    sort_order: nextOrder,
+    created_at: now,
+  };
+}
+
+export async function pgDeleteAppointmentStatus(id: string): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`DELETE FROM appointment_statuses WHERE id = ${id} AND is_system = false`;
+}
+
+export async function pgGetSuperAdminOverview() {
+  await ensurePgSchema();
+  const sql = getSql();
+  const [wsRows, apptRows, msgRows, stRows, wsApptRows, wsMsgRows] = await Promise.all([
+    sql`SELECT id, name, slug, industry, is_active, created_at FROM workspaces ORDER BY created_at ASC`,
+    sql`SELECT COUNT(*)::int AS cnt FROM appointments`,
+    sql`SELECT COUNT(*)::int AS cnt FROM whatsapp_queue WHERE status = 'sent'`,
+    sql`SELECT COUNT(*)::int AS cnt FROM appointment_statuses`,
+    sql`SELECT
+          workspace_id,
+          COUNT(*)::int AS appointments_count,
+          COUNT(*) FILTER (WHERE UPPER(status) = 'VISITED_PURCHASED')::int AS purchased_count,
+          MAX(COALESCE(status_updated_at, created_at)) AS last_appt_at
+        FROM appointments
+        GROUP BY workspace_id`,
+    sql`SELECT
+          workspace_id,
+          COUNT(*) FILTER (WHERE status = 'sent')::int AS messages_sent,
+          MAX(COALESCE(sent_at, created_at)) AS last_msg_at
+        FROM whatsapp_queue
+        GROUP BY workspace_id`,
+  ]);
+
+  const apptByWs = new Map<
+    string,
+    { appointmentsCount: number; purchasedCount: number; lastApptAt: string | null }
+  >();
+  for (const r of wsApptRows) {
+    apptByWs.set(r.workspace_id as string, {
+      appointmentsCount: Number(r.appointments_count ?? 0),
+      purchasedCount: Number(r.purchased_count ?? 0),
+      lastApptAt: r.last_appt_at ? new Date(r.last_appt_at as string).toISOString() : null,
+    });
+  }
+
+  const msgByWs = new Map<string, { messagesSent: number; lastMsgAt: string | null }>();
+  for (const r of wsMsgRows) {
+    msgByWs.set(r.workspace_id as string, {
+      messagesSent: Number(r.messages_sent ?? 0),
+      lastMsgAt: r.last_msg_at ? new Date(r.last_msg_at as string).toISOString() : null,
+    });
+  }
+
+  return {
+    workspacesCount: wsRows.length,
+    totalAppointments: Number(apptRows[0]?.cnt ?? 0),
+    messagesSent: Number(msgRows[0]?.cnt ?? 0),
+    statusesCount: Number(stRows[0]?.cnt ?? 0),
+    workspaces: wsRows.map((w) => {
+      const id = w.id as string;
+      const apptStats = apptByWs.get(id);
+      const msgStats = msgByWs.get(id);
+      const appointmentsCount = apptStats?.appointmentsCount ?? 0;
+      const purchasedCount = apptStats?.purchasedCount ?? 0;
+      const conversionRate =
+        appointmentsCount > 0 ? Math.round((purchasedCount / appointmentsCount) * 100) : 0;
+      const messagesSent = msgStats?.messagesSent ?? 0;
+      const createdIso = w.created_at ? new Date(w.created_at as string).toISOString() : null;
+      const candidates = [apptStats?.lastApptAt, msgStats?.lastMsgAt, createdIso].filter(
+        (v): v is string => Boolean(v)
+      );
+      candidates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+      return {
+        id,
+        name: w.name as string,
+        slug: w.slug as string,
+        industry: w.industry as string,
+        is_active: Boolean(w.is_active),
+        appointmentsCount,
+        purchasedCount,
+        conversionRate,
+        messagesSent,
+        lastActivityAt: candidates[0] ?? null,
+      };
+    }),
+  };
+}
+
+export async function pgListSuperAdminAppointments(filters?: {
+  workspaceId?: string;
+  status?: string;
+  date?: string;
+  q?: string;
+}) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT a.id, a.workspace_id, a.patient_id, a.appointment_date, a.slot_time, a.status,
+           a.treatment_reason, a.service_name, a.payment_amount, a.status_updated_at,
+           a.notes, a.created_at,
+           p.name AS patient_name, p.phone AS patient_phone, p.email AS patient_email,
+           w.name AS workspace_name
+    FROM appointments a
+    JOIN patients p ON p.id = a.patient_id
+    LEFT JOIN workspaces w ON w.id = a.workspace_id
+    ORDER BY a.created_at DESC
+  `;
+
+  const logsRows = await sql`
+    SELECT id, appointment_id, workspace_id, old_status, new_status,
+           service_name, payment_amount, note, changed_by_user_id, changed_by_email, created_at
+    FROM appointment_status_logs
+    ORDER BY created_at DESC
+  `;
+
+  const logsByAppt = new Map<string, AppointmentStatusLogItem[]>();
+  for (const l of logsRows) {
+    const aid = l.appointment_id as string;
+    const arr = logsByAppt.get(aid) ?? [];
+    arr.push({
+      id: l.id as string,
+      appointment_id: aid,
+      workspace_id: l.workspace_id as string,
+      old_status: (l.old_status as string | null) ?? null,
+      new_status: l.new_status as string,
+      service_name: (l.service_name as string | null) ?? null,
+      payment_amount:
+        l.payment_amount !== null && l.payment_amount !== undefined
+          ? Number(l.payment_amount)
+          : null,
+      note: (l.note as string | null) ?? null,
+      changed_by_user_id: (l.changed_by_user_id as string | null) ?? null,
+      changed_by_email: (l.changed_by_email as string | null) ?? null,
+      created_at: l.created_at as string,
+    });
+    logsByAppt.set(aid, arr);
+  }
+
+  const qLower = filters?.q?.trim().toLowerCase() || "";
+  return rows
+    .filter((r) => {
+      if (
+        filters?.workspaceId &&
+        filters.workspaceId !== "all" &&
+        r.workspace_id !== filters.workspaceId
+      ) {
+        return false;
+      }
+      if (
+        filters?.status &&
+        filters.status !== "ALL" &&
+        r.status !== filters.status
+      ) {
+        return false;
+      }
+      if (filters?.date && r.appointment_date !== filters.date) {
+        return false;
+      }
+      if (qLower) {
+        const hay = `${r.patient_name} ${r.patient_phone} ${r.patient_email} ${r.service_name ?? ""}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    })
+    .map((r) => ({
+      id: r.id as string,
+      workspace_id: r.workspace_id as string,
+      workspace_name: (r.workspace_name as string | null) ?? "Demo Dental Clinic",
+      patient_id: r.patient_id as string,
+      patient_name: r.patient_name as string,
+      patient_phone: r.patient_phone as string,
+      patient_email: r.patient_email as string,
+      appointment_date: r.appointment_date as string,
+      slot_time: r.slot_time as string,
+      status: r.status as string,
+      treatment_reason:
+        (r.treatment_reason as string | null) ?? "General Dental Consultation",
+      service_name: (r.service_name as string | null) ?? null,
+      payment_amount:
+        r.payment_amount !== null && r.payment_amount !== undefined
+          ? Number(r.payment_amount)
+          : null,
+      status_updated_at: (r.status_updated_at as string | null) ?? null,
+      notes: (r.notes as string | null) ?? "",
+      created_at: r.created_at as string,
+      statusLogs: logsByAppt.get(r.id as string) ?? [],
+    }));
+}
+
+export async function pgSuperAdminUpdateAppointmentStatus(input: {
+  appointmentId: string;
+  newStatus: string;
+  serviceName?: string | null;
+  paymentAmount?: number | null;
+  note?: string | null;
+  changedByUserId?: string | null;
+  changedByEmail?: string | null;
+}) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const existingRows = await sql`
+    SELECT id, workspace_id, patient_id, status, service_name, payment_amount
+    FROM appointments
+    WHERE id = ${input.appointmentId}
+    LIMIT 1
+  `;
+  if (existingRows.length === 0) return null;
+  const existing = existingRows[0];
+  const now = new Date().toISOString();
+
+  const statusRows = await sql`
+    SELECT id FROM appointment_statuses
+    WHERE key = ${input.newStatus} AND (workspace_id = ${existing.workspace_id as string} OR workspace_id IS NULL)
+    ORDER BY workspace_id NULLS LAST
+    LIMIT 1
+  `;
+  const resolvedStatusId = (statusRows[0]?.id as string | null) ?? null;
+
+  await sql`
+    UPDATE appointments
+    SET status = ${input.newStatus},
+        status_id = ${resolvedStatusId},
+        service_name = COALESCE(${input.serviceName ?? null}, service_name),
+        payment_amount = COALESCE(${input.paymentAmount ?? null}, payment_amount),
+        status_updated_at = ${now}
+    WHERE id = ${input.appointmentId}
+  `;
+
+  const logId = `asl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  await sql`
+    INSERT INTO appointment_status_logs (
+      id, appointment_id, workspace_id, old_status, new_status,
+      service_name, payment_amount, note, changed_by_user_id, changed_by_email, created_at
+    ) VALUES (
+      ${logId},
+      ${input.appointmentId},
+      ${existing.workspace_id as string},
+      ${existing.status as string},
+      ${input.newStatus},
+      ${input.serviceName ?? null},
+      ${input.paymentAmount ?? null},
+      ${input.note ?? null},
+      ${input.changedByUserId ?? null},
+      ${input.changedByEmail ?? null},
+      ${now}
+    )
+  `;
+
+  return {
+    appointmentId: input.appointmentId,
+    workspaceId: existing.workspace_id as string,
+    patientId: existing.patient_id as string,
+    oldStatus: existing.status as string,
+    newStatus: input.newStatus,
+    statusUpdatedAt: now,
+  };
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  actor_role: string;
+  workspace_id: string | null;
+  workspace_name?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}
+
+export async function pgInsertAuditLog(input: {
+  actorUserId?: string | null;
+  actorName?: string | null;
+  actorRole?: string;
+  workspaceId?: string | null;
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  summary: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const id = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO audit_logs (
+      id, actor_user_id, actor_name, actor_role, workspace_id,
+      action, entity_type, entity_id, summary, metadata_json, created_at
+    ) VALUES (
+      ${id},
+      ${input.actorUserId ?? null},
+      ${input.actorName ?? null},
+      ${input.actorRole ?? "SYSTEM"},
+      ${input.workspaceId ?? null},
+      ${input.action},
+      ${input.entityType},
+      ${input.entityId ?? null},
+      ${input.summary},
+      ${JSON.stringify(input.metadata ?? {})}::jsonb,
+      ${now}
+    )
+  `;
+}
+
+export async function pgListAuditLogs(filters?: {
+  workspaceId?: string;
+  action?: string;
+  days?: number;
+  q?: string;
+}): Promise<AuditLogRecord[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT l.id, l.actor_user_id, l.actor_name, l.actor_role, l.workspace_id,
+           w.name AS workspace_name, l.action, l.entity_type, l.entity_id,
+           l.summary, l.metadata_json, l.created_at
+    FROM audit_logs l
+    LEFT JOIN workspaces w ON w.id = l.workspace_id
+    ORDER BY l.created_at DESC
+    LIMIT 200
+  `;
+
+  const cutoffMs =
+    filters?.days && filters.days > 0
+      ? Date.now() - filters.days * 24 * 60 * 60 * 1000
+      : 0;
+  const qLower = filters?.q?.trim().toLowerCase() || "";
+
+  return rows
+    .filter((r) => {
+      if (
+        filters?.workspaceId &&
+        filters.workspaceId !== "all" &&
+        r.workspace_id !== filters.workspaceId
+      ) {
+        return false;
+      }
+      if (
+        filters?.action &&
+        filters.action !== "ALL" &&
+        r.action !== filters.action
+      ) {
+        return false;
+      }
+      if (cutoffMs > 0) {
+        const ts = new Date(r.created_at as string).getTime();
+        if (!Number.isNaN(ts) && ts < cutoffMs) return false;
+      }
+      if (qLower) {
+        const hay = `${r.summary} ${r.actor_name ?? ""} ${r.action} ${r.workspace_name ?? ""}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    })
+    .map((r) => ({
+      id: r.id as string,
+      actor_user_id: (r.actor_user_id as string | null) ?? null,
+      actor_name: (r.actor_name as string | null) ?? null,
+      actor_role: r.actor_role as string,
+      workspace_id: (r.workspace_id as string | null) ?? null,
+      workspace_name: (r.workspace_name as string | null) ?? null,
+      action: r.action as string,
+      entity_type: r.entity_type as string,
+      entity_id: (r.entity_id as string | null) ?? null,
+      summary: r.summary as string,
+      metadata_json: (r.metadata_json ?? {}) as Record<string, unknown>,
+      created_at: r.created_at as string,
+    }));
+}
+
+export function maskWabaToken(token: string | null | undefined): string {
+  const trimmed = token?.trim() ?? "";
+  if (!trimmed) return "";
+  if (trimmed.length <= 8) return "••••••••";
+  return `${trimmed.slice(0, 4)}•••••••${trimmed.slice(-4)}`;
+}
+
+export async function pgCreateWorkspaceProvisioning(input: {
+  name: string;
+  slug: string;
+  industry: string;
+  adminEmail: string;
+  adminPassword: string;
+  alertPhone?: string;
+  isActive?: boolean;
+  waba?: {
+    waba_id?: string;
+    phone_number_id?: string;
+    access_token?: string;
+    verify_token?: string;
+    display_phone?: string;
+  };
+  actor?: {
+    id?: string | null;
+    name?: string | null;
+    role?: string;
+  };
+}): Promise<{
+  workspace: {
+    id: string;
+    name: string;
+    slug: string;
+    industry: string;
+    is_active: boolean;
+  };
+}> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const cleanSlug = input.slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!cleanSlug) {
+    throw new Error("A valid workspace slug is required.");
+  }
+  const cleanEmail = input.adminEmail.trim().toLowerCase();
+  if (!cleanEmail) {
+    throw new Error("Admin email is required.");
+  }
+
+  const existingSlug = await sql`SELECT id FROM workspaces WHERE slug = ${cleanSlug} LIMIT 1`;
+  if (existingSlug.length > 0) {
+    throw new Error(`Slug "${cleanSlug}" is already in use.`);
+  }
+  const existingEmail = await sql`SELECT id FROM users WHERE LOWER(email) = ${cleanEmail} LIMIT 1`;
+  if (existingEmail.length > 0) {
+    throw new Error(`Admin email "${cleanEmail}" is already registered.`);
+  }
+
+  const now = new Date().toISOString();
+  const workspaceId = `ws_${cleanSlug.replace(/-/g, "_")}_${Date.now().toString(36)}`;
+  const isActive = input.isActive !== false;
+  const alertPhone = input.alertPhone?.trim() || null;
+  const wabaId = input.waba?.waba_id?.trim() || null;
+  const phoneNumberId = input.waba?.phone_number_id?.trim() || null;
+
+  const cleanIndustry = input.industry.trim() || "General";
+
+  await sql`
+    INSERT INTO workspaces (id, name, slug, industry, waba_id, phone_number_id, alert_phone, is_active, created_at)
+    VALUES (
+      ${workspaceId},
+      ${input.name.trim()},
+      ${cleanSlug},
+      ${cleanIndustry},
+      ${wabaId},
+      ${phoneNumberId},
+      ${alertPhone},
+      ${isActive},
+      ${now}
+    )
+  `;
+
+  const userId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const passwordHash = hashPassword(input.adminPassword);
+  await sql`
+    INSERT INTO users (id, email, name, password_hash, role, workspace_id, created_at)
+    VALUES (
+      ${userId},
+      ${cleanEmail},
+      ${`${input.name.trim()} Admin`},
+      ${passwordHash},
+      'ADMIN',
+      ${workspaceId},
+      ${now}
+    )
+  `;
+
+  // Seed starter default statuses scoped to this workspace if needed (system statuses also apply globally)
+  for (let i = 0; i < SYSTEM_APPOINTMENT_STATUSES.length; i++) {
+    const st = SYSTEM_APPOINTMENT_STATUSES[i];
+    const stId = `st_${workspaceId}_${st.key.toLowerCase()}`;
+    await sql`
+      INSERT INTO appointment_statuses (id, workspace_id, key, label, color, description, is_system, sort_order, created_at)
+      VALUES (${stId}, ${workspaceId}, ${st.key}, ${st.label}, ${st.color}, ${st.description ?? null}, true, ${st.sort_order ?? i + 1}, ${now})
+      ON CONFLICT DO NOTHING
+    `;
+  }
+
+  const hasWaba = Boolean(
+    wabaId ||
+      phoneNumberId ||
+      input.waba?.access_token?.trim() ||
+      input.waba?.verify_token?.trim() ||
+      input.waba?.display_phone?.trim()
+  );
+  if (hasWaba) {
+    await sql`
+      INSERT INTO workspace_waba_configs (workspace_id, waba_id, phone_number_id, access_token, verify_token, display_phone, updated_at)
+      VALUES (
+        ${workspaceId},
+        ${wabaId},
+        ${phoneNumberId},
+        ${input.waba?.access_token?.trim() || null},
+        ${input.waba?.verify_token?.trim() || null},
+        ${input.waba?.display_phone?.trim() || null},
+        ${now}
+      )
+    `;
+  }
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor?.id ?? null,
+    actorName: input.actor?.name ?? "Super Admin",
+    actorRole: input.actor?.role ?? "SUPER_ADMIN",
+    workspaceId,
+    action: "WORKSPACE_CREATED",
+    entityType: "WORKSPACE",
+    entityId: workspaceId,
+    summary: `Provisioned workspace "${input.name.trim()}" (${cleanSlug}) with admin ${cleanEmail}`,
+    metadata: {
+      slug: cleanSlug,
+      industry: cleanIndustry,
+      adminEmail: cleanEmail,
+      alertPhone,
+      status: isActive ? "ACTIVE" : "INACTIVE",
+      wabaConfigured: hasWaba,
+    },
+  });
+
+  return {
+    workspace: {
+      id: workspaceId,
+      name: input.name.trim(),
+      slug: cleanSlug,
+      industry: cleanIndustry,
+      is_active: isActive,
+    },
+  };
+}
+
+export async function pgGetWorkspaceBySlug(slug: string): Promise<{
+  id: string;
+  name: string;
+  slug: string;
+  alert_phone: string | null;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, name, slug, alert_phone
+    FROM workspaces
+    WHERE slug = ${slug}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    slug: r.slug as string,
+    alert_phone: (r.alert_phone as string | null) ?? null,
+  };
+}
+
+export async function pgGetWorkspaceWabaConfig(slug: string): Promise<{
+  workspace: { id: string; name: string; slug: string };
+  waba_id: string;
+  phone_number_id: string;
+  has_access_token: boolean;
+  masked_access_token: string;
+  verify_token: string;
+  display_phone: string;
+  updated_at: string | null;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const wsRows = await sql`SELECT id, name, slug, waba_id, phone_number_id FROM workspaces WHERE slug = ${slug} LIMIT 1`;
+  if (wsRows.length === 0) return null;
+  const ws = wsRows[0];
+  const wsId = ws.id as string;
+
+  const cfgRows = await sql`
+    SELECT waba_id, phone_number_id, access_token, verify_token, display_phone, updated_at
+    FROM workspace_waba_configs
+    WHERE workspace_id = ${wsId}
+    LIMIT 1
+  `;
+  const cfg = cfgRows[0];
+  const rawToken = (cfg?.access_token as string | null) ?? null;
+
+  return {
+    workspace: {
+      id: wsId,
+      name: ws.name as string,
+      slug: ws.slug as string,
+    },
+    waba_id: ((cfg?.waba_id ?? ws.waba_id) as string | null) ?? "",
+    phone_number_id:
+      ((cfg?.phone_number_id ?? ws.phone_number_id) as string | null) ?? "",
+    has_access_token: Boolean(rawToken && rawToken.trim().length > 0),
+    masked_access_token: maskWabaToken(rawToken),
+    verify_token: (cfg?.verify_token as string | null) ?? "",
+    display_phone: (cfg?.display_phone as string | null) ?? "",
+    updated_at: (cfg?.updated_at as string | null) ?? null,
+  };
+}
+
+export async function pgGetWorkspaceWabaSecret(slug: string): Promise<{
+  workspaceId: string;
+  workspaceName: string;
+  waba_id: string;
+  phone_number_id: string;
+  access_token: string;
+  verify_token: string;
+  display_phone: string;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const wsRows = await sql`SELECT id, name, waba_id, phone_number_id FROM workspaces WHERE slug = ${slug} LIMIT 1`;
+  if (wsRows.length === 0) return null;
+  const ws = wsRows[0];
+  const wsId = ws.id as string;
+  const cfgRows = await sql`
+    SELECT waba_id, phone_number_id, access_token, verify_token, display_phone
+    FROM workspace_waba_configs
+    WHERE workspace_id = ${wsId}
+    LIMIT 1
+  `;
+  const cfg = cfgRows[0];
+  return {
+    workspaceId: wsId,
+    workspaceName: ws.name as string,
+    waba_id: ((cfg?.waba_id ?? ws.waba_id) as string | null)?.trim() ?? "",
+    phone_number_id:
+      ((cfg?.phone_number_id ?? ws.phone_number_id) as string | null)?.trim() ??
+      "",
+    access_token: (cfg?.access_token as string | null)?.trim() ?? "",
+    verify_token: (cfg?.verify_token as string | null)?.trim() ?? "",
+    display_phone: (cfg?.display_phone as string | null)?.trim() ?? "",
+  };
+}
+
+export async function pgUpsertWorkspaceWabaConfig(
+  slug: string,
+  data: {
+    waba_id?: string;
+    phone_number_id?: string;
+    access_token?: string;
+    verify_token?: string;
+    display_phone?: string;
+  },
+  actor?: {
+    id?: string | null;
+    name?: string | null;
+    role?: string;
+  }
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const wsRows = await sql`SELECT id, name, slug, waba_id, phone_number_id FROM workspaces WHERE slug = ${slug} LIMIT 1`;
+  if (wsRows.length === 0) return null;
+  const ws = wsRows[0];
+  const wsId = ws.id as string;
+
+  const existingRows = await sql`
+    SELECT waba_id, phone_number_id, access_token, verify_token, display_phone
+    FROM workspace_waba_configs
+    WHERE workspace_id = ${wsId}
+    LIMIT 1
+  `;
+  const prev = existingRows[0];
+  const prevWabaId = ((prev?.waba_id ?? ws.waba_id) as string | null) ?? "";
+  const prevPhoneId =
+    ((prev?.phone_number_id ?? ws.phone_number_id) as string | null) ?? "";
+  const prevToken = (prev?.access_token as string | null) ?? "";
+  const prevVerify = (prev?.verify_token as string | null) ?? "";
+  const prevDisplay = (prev?.display_phone as string | null) ?? "";
+
+  const nextWabaId = data.waba_id !== undefined ? data.waba_id.trim() : prevWabaId;
+  const nextPhoneId =
+    data.phone_number_id !== undefined
+      ? data.phone_number_id.trim()
+      : prevPhoneId;
+  const incomingToken = data.access_token?.trim() ?? "";
+  const tokenWasUpdated =
+    Boolean(incomingToken) && !incomingToken.includes("••••");
+  const nextToken = tokenWasUpdated ? incomingToken : prevToken;
+  const nextVerify =
+    data.verify_token !== undefined ? data.verify_token.trim() : prevVerify;
+  const nextDisplay =
+    data.display_phone !== undefined ? data.display_phone.trim() : prevDisplay;
+
+  const changedFields: string[] = [];
+  if (nextWabaId !== prevWabaId) changedFields.push("waba_id");
+  if (nextPhoneId !== prevPhoneId) changedFields.push("phone_number_id");
+  if (tokenWasUpdated) changedFields.push("access_token");
+  if (nextVerify !== prevVerify) changedFields.push("verify_token");
+  if (nextDisplay !== prevDisplay) changedFields.push("display_phone");
+
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO workspace_waba_configs (workspace_id, waba_id, phone_number_id, access_token, verify_token, display_phone, updated_at)
+    VALUES (${wsId}, ${nextWabaId || null}, ${nextPhoneId || null}, ${nextToken || null}, ${nextVerify || null}, ${nextDisplay || null}, ${now})
+    ON CONFLICT (workspace_id) DO UPDATE SET
+      waba_id = EXCLUDED.waba_id,
+      phone_number_id = EXCLUDED.phone_number_id,
+      access_token = EXCLUDED.access_token,
+      verify_token = EXCLUDED.verify_token,
+      display_phone = EXCLUDED.display_phone,
+      updated_at = EXCLUDED.updated_at
+  `;
+
+  await sql`
+    UPDATE workspaces
+    SET waba_id = ${nextWabaId || null},
+        phone_number_id = ${nextPhoneId || null}
+    WHERE id = ${wsId}
+  `;
+
+  await pgInsertAuditLog({
+    actorUserId: actor?.id ?? null,
+    actorName: actor?.name ?? "Super Admin",
+    actorRole: actor?.role ?? "SUPER_ADMIN",
+    workspaceId: wsId,
+    action: "WABA_CONFIG_UPDATED",
+    entityType: "WORKSPACE",
+    entityId: wsId,
+    summary: `Updated WABA configuration for ${ws.name as string}${changedFields.length > 0 ? ` (${changedFields.join(", ")})` : ""}`,
+    metadata: {
+      changedFields,
+      waba_id_present: Boolean(nextWabaId),
+      phone_number_id_present: Boolean(nextPhoneId),
+      access_token_updated: tokenWasUpdated,
+      verify_token_present: Boolean(nextVerify),
+      display_phone: nextDisplay || null,
+    },
+  });
+
+  return pgGetWorkspaceWabaConfig(slug);
+}

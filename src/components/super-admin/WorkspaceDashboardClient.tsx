@@ -1,0 +1,2985 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { Inter } from "next/font/google";
+import {
+  Activity,
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Copy,
+  PanelLeft,
+  PanelLeftClose,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Wifi,
+  X,
+} from "lucide-react";
+import {
+  SuperAdminSidebar,
+  type Level2NavTab,
+} from "@/components/super-admin/SuperAdminSidebar";
+import {
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  FlowCanvas,
+  type CanvasBranchOption,
+  type CanvasEdgeConfig,
+  type CanvasFlow,
+  type CanvasStep,
+} from "@/components/admin/FlowCanvas";
+
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+});
+
+interface SuperAdminUser {
+  id: string;
+  email: string;
+  name: string;
+  role: "SUPER_ADMIN" | "ADMIN" | "STAFF";
+  workspace_id: string | null;
+}
+
+interface WorkspaceItem {
+  id: string;
+  name: string;
+  slug: string;
+  industry: string;
+  is_active: boolean;
+  appointmentsCount?: number;
+  purchasedCount?: number;
+  conversionRate?: number;
+  messagesSent?: number;
+  lastActivityAt?: string | null;
+}
+
+interface StatusItem {
+  id: string;
+  workspace_id: string | null;
+  workspace_name?: string | null;
+  key: string;
+  label: string;
+  color: "blue" | "emerald" | "amber" | "rose" | "slate" | "purple";
+  description?: string | null;
+  is_system: boolean;
+}
+
+interface StatusLogItem {
+  id: string;
+  old_status: string | null;
+  new_status: string;
+  service_name?: string | null;
+  payment_amount?: number | null;
+  note?: string | null;
+  changed_by_email?: string | null;
+  created_at: string;
+}
+
+interface SuperAdminAppointment {
+  id: string;
+  workspace_id: string;
+  workspace_name: string;
+  patient_id: string;
+  patient_name: string;
+  patient_phone: string;
+  patient_email: string;
+  appointment_date: string;
+  slot_time: string;
+  status: string;
+  treatment_reason: string;
+  service_name: string | null;
+  payment_amount: number | null;
+  status_updated_at: string | null;
+  notes: string;
+  created_at: string;
+  statusLogs: StatusLogItem[];
+}
+
+interface AuditLogItem {
+  id: string;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  actor_role: string;
+  workspace_id: string | null;
+  workspace_name?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}
+
+const PASTEL_BADGE: Record<StatusItem["color"], string> = {
+  blue: "bg-[#EEF2FF] text-[#4F6AF5] border-[#DCE3FF]",
+  emerald: "bg-[#ECFDF3] text-[#2E9E76] border-[#D1F7E3]",
+  amber: "bg-[#FFFBEB] text-[#B47A2A] border-[#FDECC8]",
+  rose: "bg-[#FEF3F2] text-[#D96A6A] border-[#FCE0DD]",
+  slate: "bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]",
+  purple: "bg-[#F3F0FF] text-[#6E56CF] border-[#E4DDFF]",
+};
+
+const DONUT_COLORS: Record<string, string> = {
+  BOOKED: "#8BA4F9",
+  scheduled: "#8BA4F9",
+  VISITED_PURCHASED: "#2E9E76",
+  completed: "#2E9E76",
+  VISITED_NO_PURCHASE: "#E8C284",
+  NO_SHOW: "#D96A6A",
+  no_show: "#D96A6A",
+  CANCELLED: "#9CA3AF",
+  cancelled: "#9CA3AF",
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+}
+
+export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
+  const [user, setUser] = useState<SuperAdminUser | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [loginEmail, setLoginEmail] = useState("superadmin@saas.local");
+  const [loginPassword, setLoginPassword] = useState("super1234");
+  const [loginError, setLoginError] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<Level2NavTab>("overview");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const [workspace, setWorkspace] = useState<WorkspaceItem | null>(null);
+  const [workspaceNotFound, setWorkspaceNotFound] = useState(false);
+  const [statuses, setStatuses] = useState<StatusItem[]>([]);
+  const [appointments, setAppointments] = useState<SuperAdminAppointment[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [wsFlows, setWsFlows] = useState<CanvasFlow[]>([]);
+  const [selectedFlowId, setSelectedFlowId] = useState<string>("");
+  const [inspectedNodeId, setInspectedNodeId] = useState<string | null>(null);
+  const [selectedAuditLog, setSelectedAuditLog] =
+    useState<AuditLogItem | null>(null);
+  const [actionFilter, setActionFilter] = useState("ALL");
+
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [dateRangeLabel, setDateRangeLabel] = useState("30d");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [loadingData, setLoadingData] = useState(true);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Status update modal
+  const [editingAppt, setEditingAppt] = useState<SuperAdminAppointment | null>(
+    null
+  );
+  const [nextStatus, setNextStatus] = useState("");
+  const [serviceName, setServiceName] = useState("");
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [statusNote, setStatusNote] = useState("");
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  // Create custom status modal (auto-bound to this workspace)
+  const [newStatusModalOpen, setNewStatusModalOpen] = useState(false);
+  const [newStatusLabel, setNewStatusLabel] = useState("");
+  const [newStatusColor, setNewStatusColor] =
+    useState<StatusItem["color"]>("purple");
+  const [newStatusDesc, setNewStatusDesc] = useState("");
+  const [creatingStatus, setCreatingStatus] = useState(false);
+
+  // Per-workspace Meta WABA configuration (SUPER_ADMIN only)
+  const [wabaId, setWabaId] = useState("");
+  const [phoneNumberId, setPhoneNumberId] = useState("");
+  const [accessTokenInput, setAccessTokenInput] = useState("");
+  const [maskedAccessToken, setMaskedAccessToken] = useState("");
+  const [hasAccessToken, setHasAccessToken] = useState(false);
+  const [verifyToken, setVerifyToken] = useState("");
+  const [displayPhone, setDisplayPhone] = useState("");
+  const [savingWaba, setSavingWaba] = useState(false);
+  const [testingWaba, setTestingWaba] = useState(false);
+  const [wabaTestResult, setWabaTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [syncingTemplates, setSyncingTemplates] = useState(false);
+  const [syncedTemplates, setSyncedTemplates] = useState<
+    Array<{ id: string; name: string; status: string; category: string }>
+  >([]);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  // Full Flow Editor state (SUPER_ADMIN editing inside Level 2)
+  const [toolMode, setToolMode] = useState<"select" | "pan">("select");
+  const [saveStatus, setSaveStatus] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [undoStack, setUndoStack] = useState<CanvasFlow[]>([]);
+  const [redoStack, setRedoStack] = useState<CanvasFlow[]>([]);
+  const [flowEvents, setFlowEvents] = useState<
+    Array<{ key: string; label: string; description?: string }>
+  >([]);
+  const [availableTemplates, setAvailableTemplates] = useState<
+    Array<{ name: string; status?: string }>
+  >([]);
+  const [newFlowModalOpen, setNewFlowModalOpen] = useState(false);
+  const [newFlowName, setNewFlowName] = useState("");
+  const [creatingFlow, setCreatingFlow] = useState(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 4000);
+  };
+
+  const fetchAllData = useCallback(async () => {
+    const ovRes = await fetch("/api/super-admin/overview", {
+      cache: "no-store",
+    });
+    if (!ovRes.ok) {
+      setLoadingData(false);
+      return;
+    }
+    const ovData = (await ovRes.json()) as { workspaces?: WorkspaceItem[] };
+    const matched = (ovData.workspaces ?? []).find((w) => w.slug === slug);
+    if (!matched) {
+      setWorkspace(null);
+      setWorkspaceNotFound(true);
+      setLoadingData(false);
+      return;
+    }
+
+    setWorkspace(matched);
+    setWorkspaceNotFound(false);
+
+    const qs = new URLSearchParams({
+      workspaceId: matched.id,
+      status: statusFilter,
+      q: searchQuery,
+    }).toString();
+
+    const daysNum =
+      dateRangeLabel === "7d" ? "7" : dateRangeLabel === "90d" ? "90" : "30";
+    const auditQs = new URLSearchParams({
+      workspaceId: matched.id,
+      action: actionFilter,
+      days: daysNum,
+      q: searchQuery,
+    }).toString();
+
+    const [stRes, apRes, audRes, flRes, wabaRes, evRes, tplRes] =
+      await Promise.all([
+        fetch(
+          `/api/super-admin/statuses?workspaceId=${encodeURIComponent(matched.id)}`,
+          { cache: "no-store" }
+        ),
+        fetch(`/api/super-admin/appointments?${qs}`, { cache: "no-store" }),
+        fetch(`/api/super-admin/audit-logs?${auditQs}`, { cache: "no-store" }),
+        fetch(
+          `/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`,
+          { cache: "no-store" }
+        ),
+        fetch(`/api/super-admin/workspaces/${encodeURIComponent(slug)}/waba`, {
+          cache: "no-store",
+        }),
+        fetch(
+          `/api/whatsapp/events?workspaceId=${encodeURIComponent(matched.id)}`,
+          { cache: "no-store" }
+        ),
+        fetch(`/api/whatsapp/templates`, { cache: "no-store" }),
+      ]);
+
+    if (stRes.ok) {
+      const stData = (await stRes.json()) as { statuses?: StatusItem[] };
+      setStatuses(stData.statuses ?? []);
+    }
+    if (apRes.ok) {
+      const apData = (await apRes.json()) as {
+        appointments?: SuperAdminAppointment[];
+      };
+      setAppointments(apData.appointments ?? []);
+    }
+    if (audRes.ok) {
+      const audData = (await audRes.json()) as { logs?: AuditLogItem[] };
+      setAuditLogs(audData.logs ?? []);
+    }
+    if (flRes.ok) {
+      const flData = (await flRes.json()) as { flows?: CanvasFlow[] };
+      const list = flData.flows ?? [];
+      setWsFlows(list);
+      setSelectedFlowId((prev) =>
+        list.some((f) => f.id === prev) ? prev : list[0]?.id ?? ""
+      );
+    }
+    if (wabaRes.ok) {
+      const wabaData = (await wabaRes.json()) as {
+        waba_id?: string;
+        phone_number_id?: string;
+        has_access_token?: boolean;
+        masked_access_token?: string;
+        verify_token?: string;
+        display_phone?: string;
+      };
+      setWabaId(wabaData.waba_id ?? "");
+      setPhoneNumberId(wabaData.phone_number_id ?? "");
+      setHasAccessToken(Boolean(wabaData.has_access_token));
+      setMaskedAccessToken(wabaData.masked_access_token ?? "");
+      setAccessTokenInput("");
+      setVerifyToken(wabaData.verify_token ?? "");
+      setDisplayPhone(wabaData.display_phone ?? "");
+    }
+    if (evRes.ok) {
+      const evData = (await evRes.json()) as {
+        events?: Array<{ key: string; label: string; description?: string }>;
+      };
+      setFlowEvents(evData.events ?? []);
+    }
+    if (tplRes.ok) {
+      const tplData = (await tplRes.json()) as {
+        templates?: Array<{ name: string; status?: string }>;
+      };
+      setAvailableTemplates(tplData.templates ?? []);
+    }
+    setLoadingData(false);
+  }, [slug, statusFilter, searchQuery, actionFilter, dateRangeLabel]);
+
+  const loadAll = useCallback(async () => {
+    setLoadingData(true);
+    try {
+      await fetchAllData();
+    } finally {
+      setLoadingData(false);
+    }
+  }, [fetchAllData]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data: { user?: SuperAdminUser | null }) => {
+        if (!active) return;
+        if (data.user && data.user.role === "SUPER_ADMIN") {
+          setUser(data.user);
+        }
+      })
+      .finally(() => {
+        if (active) setCheckingAuth(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (user?.role !== "SUPER_ADMIN") return;
+    let active = true;
+    Promise.resolve()
+      .then(() => fetchAllData())
+      .finally(() => {
+        if (active) setLoadingData(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, fetchAllData]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError("");
+    setLoggingIn(true);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      });
+      const data = (await res.json()) as {
+        user?: SuperAdminUser;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        setLoginError(data.error ?? "Login failed.");
+        return;
+      }
+      if (data.user.role !== "SUPER_ADMIN") {
+        setLoginError("403 Forbidden: Only SUPER_ADMIN accounts can enter.");
+        return;
+      }
+      setUser(data.user);
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setUser(null);
+  };
+
+  const handleQuickStatusChange = async (
+    apptId: string,
+    newStatusKey: string
+  ) => {
+    const res = await fetch(
+      `/api/super-admin/appointments/${encodeURIComponent(apptId)}/status`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: newStatusKey }),
+      }
+    );
+    const data = (await res.json()) as {
+      ok?: boolean;
+      emittedEvent?: string;
+      queuedCount?: number;
+      error?: string;
+    };
+    if (res.ok && data.ok) {
+      showToast(
+        `Status → ${newStatusKey} · Emitted ${data.emittedEvent} (${data.queuedCount ?? 0} queued)`
+      );
+      await loadAll();
+    } else {
+      showToast(data.error ?? "Failed to update status.");
+    }
+  };
+
+  const handleSaveStatusUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAppt || !nextStatus) return;
+    setUpdatingStatus(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/appointments/${encodeURIComponent(editingAppt.id)}/status`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: nextStatus,
+            serviceName: serviceName.trim() || undefined,
+            paymentAmount: paymentAmount.trim() || undefined,
+            note: statusNote.trim() || undefined,
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        emittedEvent?: string;
+        queuedCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        showToast(data.error ?? "Failed to update status.");
+        return;
+      }
+      showToast(
+        `Status → ${nextStatus} · Emitted ${data.emittedEvent} (${data.queuedCount ?? 0} queued)`
+      );
+      setEditingAppt(null);
+      await loadAll();
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleCreateStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newStatusLabel.trim().length < 2 || !workspace) return;
+    setCreatingStatus(true);
+    try {
+      const res = await fetch("/api/super-admin/statuses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: workspace.id,
+          label: newStatusLabel.trim(),
+          color: newStatusColor,
+          description: newStatusDesc.trim() || undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        statuses?: StatusItem[];
+        error?: string;
+      };
+      if (res.ok && data.ok && data.statuses) {
+        setStatuses(data.statuses);
+        setNewStatusLabel("");
+        setNewStatusDesc("");
+        setNewStatusModalOpen(false);
+        showToast("Custom status added & synced to Flow Builder!");
+        await fetchAllData();
+      } else {
+        showToast(data.error ?? "Failed to create status.");
+      }
+    } finally {
+      setCreatingStatus(false);
+    }
+  };
+
+  const handleDeleteStatus = async (id: string) => {
+    const res = await fetch(
+      `/api/super-admin/statuses?id=${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+    const data = (await res.json()) as { statuses?: StatusItem[] };
+    if (res.ok && data.statuses) {
+      setStatuses(data.statuses);
+      showToast("Custom status deleted.");
+    }
+  };
+
+  const persistFlow = useCallback(
+    async (flowToSave: CanvasFlow) => {
+      setSaveStatus("saving");
+      try {
+        const res = await fetch(
+          `/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              flowId: flowToSave.id,
+              name: flowToSave.name,
+              triggerEvent: flowToSave.trigger_event,
+              triggerConfig: flowToSave.trigger_config,
+              triggerX: flowToSave.trigger_x,
+              triggerY: flowToSave.trigger_y,
+              flowEdges: flowToSave.flow_edges,
+              enabled: flowToSave.enabled,
+              steps: flowToSave.steps,
+            }),
+          }
+        );
+        if (!res.ok) {
+          setSaveStatus("error");
+          return;
+        }
+        setSaveStatus("saved");
+      } catch {
+        setSaveStatus("error");
+      }
+    },
+    [slug]
+  );
+
+  const mutateActiveFlow = useCallback(
+    (
+      updater: (flow: CanvasFlow) => CanvasFlow,
+      opts?: { immediate?: boolean; skipUndo?: boolean }
+    ) => {
+      setWsFlows((prev) => {
+        const target = prev.find((f) => f.id === selectedFlowId) ?? prev[0];
+        if (!target) return prev;
+        if (!opts?.skipUndo) {
+          setUndoStack((u) => [...u.slice(-19), target]);
+          setRedoStack([]);
+        }
+        const updated = updater(target);
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        if (opts?.immediate) {
+          void persistFlow(updated);
+        } else {
+          setSaveStatus("saving");
+          saveTimerRef.current = setTimeout(() => {
+            void persistFlow(updated);
+          }, 500);
+        }
+        return prev.map((f) => (f.id === target.id ? updated : f));
+      });
+    },
+    [persistFlow, selectedFlowId]
+  );
+
+  const handleCreateNewFlow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newFlowName.trim().length < 2) return;
+    setCreatingFlow(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_flow",
+            name: newFlowName.trim(),
+            flowType: "custom",
+            triggerEvent: "custom",
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        id?: string;
+        flows?: CanvasFlow[];
+        error?: string;
+      };
+      if (res.ok && data.flows) {
+        setWsFlows(data.flows);
+        if (data.id) setSelectedFlowId(data.id);
+        setNewFlowName("");
+        setNewFlowModalOpen(false);
+        showToast("New WhatsApp flow created!");
+      } else {
+        showToast(data.error ?? "Failed to create flow.");
+      }
+    } finally {
+      setCreatingFlow(false);
+    }
+  };
+
+  const handleSaveWabaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWaba(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/waba`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            waba_id: wabaId.trim(),
+            phone_number_id: phoneNumberId.trim(),
+            access_token: accessTokenInput.trim() || undefined,
+            verify_token: verifyToken.trim(),
+            display_phone: displayPhone.trim(),
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        has_access_token?: boolean;
+        masked_access_token?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(data.error ?? "Failed to save WABA configuration.");
+        return;
+      }
+      setHasAccessToken(Boolean(data.has_access_token));
+      setMaskedAccessToken(data.masked_access_token ?? "");
+      setAccessTokenInput("");
+      showToast("WABA configuration saved & audited.");
+      await fetchAllData();
+    } finally {
+      setSavingWaba(false);
+    }
+  };
+
+  const handleTestWabaConnection = async () => {
+    setTestingWaba(true);
+    setWabaTestResult(null);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/waba/test`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            phone_number_id: phoneNumberId.trim() || undefined,
+            access_token: accessTokenInput.trim() || undefined,
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        connected?: boolean;
+        verified_name?: string | null;
+        display_phone_number?: string | null;
+        error?: string;
+      };
+      if (res.ok && data.connected) {
+        setWabaTestResult({
+          ok: true,
+          message: `Connected${data.verified_name ? ` · ${data.verified_name}` : ""}${data.display_phone_number ? ` (${data.display_phone_number})` : ""}`,
+        });
+      } else {
+        setWabaTestResult({
+          ok: false,
+          message: data.error ?? "Connection test failed.",
+        });
+      }
+    } finally {
+      setTestingWaba(false);
+    }
+  };
+
+  const handleSyncWabaTemplates = async () => {
+    setSyncingTemplates(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/waba/sync-templates`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            waba_id: wabaId.trim() || undefined,
+            access_token: accessTokenInput.trim() || undefined,
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        count?: number;
+        templates?: Array<{
+          id: string;
+          name: string;
+          status: string;
+          category: string;
+        }>;
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setSyncedTemplates(data.templates ?? []);
+        showToast(`Synced ${data.count ?? 0} Meta templates.`);
+      } else {
+        showToast(data.error ?? "Failed to sync templates.");
+      }
+    } finally {
+      setSyncingTemplates(false);
+    }
+  };
+
+  const purchasedCount = useMemo(
+    () =>
+      appointments.filter(
+        (a) => a.status === "VISITED_PURCHASED" || a.status === "completed"
+      ).length,
+    [appointments]
+  );
+
+  const conversionRate = useMemo(() => {
+    if (appointments.length === 0) return 0;
+    return Math.round((purchasedCount / appointments.length) * 100);
+  }, [appointments.length, purchasedCount]);
+
+  const donutData = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of appointments) {
+      const key =
+        a.status === "scheduled"
+          ? "BOOKED"
+          : a.status === "completed"
+            ? "VISITED_PURCHASED"
+            : a.status === "no_show"
+              ? "NO_SHOW"
+              : a.status === "cancelled"
+                ? "CANCELLED"
+                : a.status;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const items = Array.from(counts.entries()).map(([key, value]) => {
+      const st = statuses.find((s) => s.key === key);
+      return {
+        key,
+        name: st?.label ?? key,
+        value,
+        color: DONUT_COLORS[key] ?? "#8BA4F9",
+      };
+    });
+    if (items.length === 0) {
+      return [{ key: "BOOKED", name: "Booked", value: 1, color: "#8BA4F9" }];
+    }
+    return items;
+  }, [appointments, statuses]);
+
+  const performanceSeries = useMemo(() => {
+    const byDate = new Map<
+      string,
+      { label: string; bookings: number; purchased: number; noPurchase: number }
+    >();
+    const sorted = [...appointments].sort((a, b) =>
+      a.appointment_date.localeCompare(b.appointment_date)
+    );
+    for (const a of sorted) {
+      const d = a.appointment_date.slice(5);
+      const entry = byDate.get(d) ?? {
+        label: d,
+        bookings: 0,
+        purchased: 0,
+        noPurchase: 0,
+      };
+      entry.bookings += 1;
+      if (a.status === "VISITED_PURCHASED" || a.status === "completed") {
+        entry.purchased += 1;
+      } else if (a.status === "VISITED_NO_PURCHASE") {
+        entry.noPurchase += 1;
+      }
+      byDate.set(d, entry);
+    }
+    const arr = Array.from(byDate.values());
+    if (arr.length === 0) {
+      return [
+        { label: "Week 1", bookings: 2, purchased: 1, noPurchase: 0 },
+        { label: "Week 2", bookings: 4, purchased: 2, noPurchase: 1 },
+        { label: "Week 3", bookings: 3, purchased: 2, noPurchase: 1 },
+        { label: "Week 4", bookings: 5, purchased: 3, noPurchase: 1 },
+      ];
+    }
+    return arr;
+  }, [appointments]);
+
+  const getStatusSelectStyle = (statusKey: string) => {
+    const st = statuses.find(
+      (s) => s.key.toUpperCase() === statusKey.toUpperCase()
+    );
+    if (st) return PASTEL_BADGE[st.color];
+    if (statusKey === "completed") return PASTEL_BADGE.emerald;
+    if (statusKey === "no_show") return PASTEL_BADGE.rose;
+    return PASTEL_BADGE.blue;
+  };
+
+  if (checkingAuth) {
+    return (
+      <div
+        className={`${inter.className} min-h-screen bg-[#F9FAFB] flex items-center justify-center text-sm text-[#6B7280]`}
+      >
+        Checking Super Admin session…
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div
+        className={`${inter.className} min-h-screen bg-[#F9FAFB] flex items-center justify-center p-4`}
+      >
+        <div className="w-full max-w-md rounded-2xl bg-white border border-[#EAECF0] p-8">
+          <div className="flex items-center gap-3 mb-6">
+            <div className="w-10 h-10 rounded-xl bg-[#F3F0FF] text-[#6E56CF] flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5" strokeWidth={1.6} />
+            </div>
+            <div>
+              <h1 className="text-[20px] font-semibold text-[#18181B]">
+                Outline
+              </h1>
+              <p className="text-xs text-[#6B7280]">
+                Super Admin · Sign in to inspect customer workspaces
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-[#18181B] mb-1">
+                Email
+              </label>
+              <input
+                type="email"
+                required
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                className="w-full rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-3.5 py-2.5 text-sm text-[#18181B] focus:outline-none focus:border-[#6E56CF]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#18181B] mb-1">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                className="w-full rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-3.5 py-2.5 text-sm text-[#18181B] focus:outline-none focus:border-[#6E56CF]"
+              />
+            </div>
+            {loginError && (
+              <p className="text-xs text-[#D96A6A] bg-[#FEF3F2] border border-[#FCE0DD] rounded-xl px-3 py-2">
+                {loginError}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={loggingIn}
+              className="w-full rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-sm font-medium py-2.5 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {loggingIn ? "Signing in…" : "Sign In"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (workspaceNotFound) {
+    return (
+      <div
+        className={`${inter.className} min-h-screen bg-[#F9FAFB] flex items-center justify-center p-4`}
+      >
+        <div className="max-w-md w-full bg-white rounded-2xl border border-[#EAECF0] p-8 text-center space-y-4">
+          <h1 className="text-lg font-semibold text-[#18181B]">
+            Customer Workspace Not Found
+          </h1>
+          <p className="text-xs text-[#6B7280]">
+            No workspace matched slug{" "}
+            <code className="font-mono text-[#18181B]">{slug}</code>.
+          </p>
+          <Link
+            href="/super-admin"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium px-4 py-2"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to All Customers
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const workspaceMessagesSent = workspace?.messagesSent ?? 0;
+
+  return (
+    <div
+      className={`${inter.className} min-h-screen bg-[#F9FAFB] text-[#18181B] flex`}
+    >
+      <SuperAdminSidebar
+        mode="level2"
+        collapsed={sidebarCollapsed}
+        user={{ name: user.name, email: user.email }}
+        onLogout={handleLogout}
+        workspaceName={workspace?.name ?? slug}
+        activeLevel2Tab={activeTab}
+        onSelectLevel2Tab={setActiveTab}
+      />
+
+      {/* Main Content Shell */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean Top Utility Bar */}
+        <header className="h-16 bg-white/80 backdrop-blur-sm border-b border-[#EAECF0] px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="p-2 rounded-lg text-[#6B7280] hover:text-[#18181B] hover:bg-[#F9FAFB] border border-transparent hover:border-[#EAECF0] transition-colors cursor-pointer shrink-0"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeft className="w-4 h-4" strokeWidth={1.6} />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" strokeWidth={1.6} />
+              )}
+            </button>
+
+            <div className="relative w-full max-w-md">
+              <Search
+                className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                placeholder="Search customer, phone, service..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full rounded-full bg-[#F9FAFB] border border-[#EAECF0] pl-10 pr-4 py-2 text-[13px] text-[#18181B] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#6E56CF]"
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNewStatusModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium px-4 py-2 transition-colors cursor-pointer shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+            Add Status
+          </button>
+        </header>
+
+        {toastMsg && (
+          <div className="mx-8 mt-4 rounded-xl bg-[#ECFDF3] border border-[#D1F7E3] px-4 py-2.5 text-xs font-medium text-[#2E9E76] flex items-center justify-between">
+            <span>{toastMsg}</span>
+            <button
+              type="button"
+              onClick={() => setToastMsg(null)}
+              className="text-[#2E9E76] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <main className="px-8 py-6 max-w-7xl w-full mx-auto space-y-6">
+          {/* Level 2 Breadcrumb + Title */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 text-xs text-[#9CA3AF]">
+              <Link
+                href="/super-admin"
+                className="inline-flex items-center gap-1 text-[#6B7280] hover:text-[#6E56CF] font-medium transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                All Customers
+              </Link>
+              <ChevronRight className="w-3.5 h-3.5" />
+              <span className="text-[#18181B] font-medium">
+                {workspace?.name ?? slug}
+              </span>
+              <ChevronRight className="w-3.5 h-3.5" />
+              <span className="capitalize text-[#6B7280]">{activeTab}</span>
+            </div>
+
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h1 className="text-[22px] font-semibold tracking-tight text-[#18181B]">
+                    {workspace?.name ?? "Loading Workspace…"}
+                  </h1>
+                  <span
+                    title={workspace?.is_active !== false ? "Active" : "Inactive"}
+                    aria-label={workspace?.is_active !== false ? "Active" : "Inactive"}
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      workspace?.is_active !== false
+                        ? "bg-emerald-500"
+                        : "bg-slate-300"
+                    }`}
+                  />
+                  {workspace?.industry && (
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      {workspace.industry}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[13px] text-[#6B7280] mt-1">
+                  Customer workspace analytics, appointment statuses, WhatsApp
+                  flows, and audit trail.
+                </p>
+              </div>
+            </div>
+
+            {/* Horizontal Underline Tabs + Compact Pill Filters (No Workspace Dropdown) */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAECF0]">
+              <div className="flex items-center gap-6 overflow-x-auto">
+                {(
+                  [
+                    { id: "overview", label: "Overview" },
+                    { id: "appointments", label: "Appointments" },
+                    { id: "statuses", label: "Statuses" },
+                    { id: "flows", label: "WhatsApp Flows" },
+                    { id: "audit", label: "Audit Logs" },
+                    { id: "settings", label: "Settings" },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setActiveTab(t.id)}
+                    className={`pb-3 text-[13px] font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                      activeTab === t.id
+                        ? "border-[#6E56CF] text-[#6E56CF]"
+                        : "border-transparent text-[#6B7280] hover:text-[#18181B]"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pb-2">
+                {activeTab === "audit" ? (
+                  <select
+                    value={actionFilter}
+                    onChange={(e) => setActionFilter(e.target.value)}
+                    className="rounded-full border border-[#EAECF0] bg-white px-3 py-1 text-xs font-medium text-[#6B7280] focus:outline-none focus:border-[#6E56CF]"
+                  >
+                    <option value="ALL">Action: All</option>
+                    <option value="STATUS_CHANGED">STATUS_CHANGED</option>
+                    <option value="CUSTOM_STATUS_CREATED">
+                      CUSTOM_STATUS_CREATED
+                    </option>
+                    <option value="FLOW_UPDATED">FLOW_UPDATED</option>
+                    <option value="APPOINTMENT_BOOKED">
+                      APPOINTMENT_BOOKED
+                    </option>
+                  </select>
+                ) : (
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="rounded-full border border-[#EAECF0] bg-white px-3 py-1 text-xs font-medium text-[#6B7280] focus:outline-none focus:border-[#6E56CF]"
+                  >
+                    <option value="all">Status: All</option>
+                    {statuses.map((st) => (
+                      <option key={st.id} value={st.key}>
+                        {st.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <select
+                  value={dateRangeLabel}
+                  onChange={(e) => setDateRangeLabel(e.target.value)}
+                  className="rounded-full border border-[#EAECF0] bg-white px-3 py-1 text-xs font-medium text-[#6B7280] focus:outline-none focus:border-[#6E56CF]"
+                >
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {activeTab === "overview" && (
+            <>
+              {/* Top Row: 3 Minimalist KPI Cards with Pastel Sparklines */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                {[
+                  {
+                    label: "Total Appointments",
+                    value: appointments.length,
+                    delta: "↗ 18%",
+                    deltaBg: "bg-[#ECFDF3] text-[#2E9E76]",
+                    color: "#6E56CF",
+                    series: [3, 5, 4, 7, 6, Math.max(8, appointments.length)],
+                  },
+                  {
+                    label: "Visited & Purchased Rate",
+                    value: `${conversionRate}%`,
+                    delta: `${purchasedCount} converted`,
+                    deltaBg: "bg-[#ECFDF3] text-[#2E9E76]",
+                    color: "#2E9E76",
+                    series: [20, 35, 30, 45, 50, Math.max(conversionRate, 25)],
+                  },
+                  {
+                    label: "WhatsApp Messages Sent",
+                    value: workspaceMessagesSent,
+                    delta: "Active drips",
+                    deltaBg: "bg-[#F3F0FF] text-[#6E56CF]",
+                    color: "#8BA4F9",
+                    series: [2, 4, 6, 5, 9, Math.max(10, workspaceMessagesSent)],
+                  },
+                ].map((kpi) => (
+                  <div
+                    key={kpi.label}
+                    className="bg-white rounded-2xl border border-[#EAECF0] p-5 flex items-end justify-between gap-4"
+                  >
+                    <div>
+                      <p className="text-xs font-medium text-[#6B7280]">
+                        {kpi.label}
+                      </p>
+                      <p className="text-[26px] font-semibold tracking-tight text-[#18181B] tabular-nums mt-1.5">
+                        {kpi.value}
+                      </p>
+                      <div className="flex items-center gap-2 mt-2">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium ${kpi.deltaBg}`}
+                        >
+                          {kpi.delta}
+                        </span>
+                        <span className="text-[11px] text-[#9CA3AF]">
+                          from last {dateRangeLabel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="w-24 h-12 shrink-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart
+                          data={kpi.series.map((v, i) => ({ i, v }))}
+                        >
+                          <Line
+                            type="monotone"
+                            dataKey="v"
+                            stroke={kpi.color}
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Middle Row: 2-Column Analytics (Donut 4 + Multi-line 8) */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div className="lg:col-span-4 bg-white rounded-2xl border border-[#EAECF0] p-5 flex flex-col justify-between">
+                  <div>
+                    <h2 className="text-[15px] font-medium text-[#18181B]">
+                      Status Breakdown
+                    </h2>
+                    <p className="text-xs text-[#9CA3AF] mt-0.5">
+                      Distribution for {workspace?.name ?? "this workspace"}
+                    </p>
+                  </div>
+
+                  <div className="h-52 my-2">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={donutData}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={52}
+                          outerRadius={76}
+                          paddingAngle={3}
+                          stroke="none"
+                        >
+                          {donutData.map((entry) => (
+                            <Cell key={entry.key} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#F2F4F7]">
+                    {donutData.map((item) => (
+                      <div
+                        key={item.key}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: item.color }}
+                          />
+                          <span className="text-[#6B7280] truncate">
+                            {item.name}
+                          </span>
+                        </div>
+                        <span className="font-medium tabular-nums text-[#18181B]">
+                          {item.value}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-8 bg-white rounded-2xl border border-[#EAECF0] p-5 flex flex-col justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div>
+                      <h2 className="text-[15px] font-medium text-[#18181B]">
+                        Conversion &amp; Follow-Up Performance
+                      </h2>
+                      <p className="text-xs text-[#9CA3AF] mt-0.5">
+                        Bookings vs. Visited &amp; Purchased vs. No Purchase
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-4 text-xs text-[#6B7280]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#6E56CF]" />
+                        Bookings
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#2E9E76]" />
+                        Purchased
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#E7A3D3]" />
+                        No Purchase
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={performanceSeries}>
+                        <CartesianGrid
+                          strokeDasharray="4 4"
+                          vertical={false}
+                          stroke="#EAECF0"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: "#9CA3AF", fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          tick={{ fill: "#9CA3AF", fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip />
+                        <Line
+                          type="monotone"
+                          dataKey="bookings"
+                          stroke="#6E56CF"
+                          strokeWidth={2}
+                          dot={false}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="purchased"
+                          stroke="#2E9E76"
+                          strokeWidth={2}
+                          dot={false}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="noPurchase"
+                          stroke="#E7A3D3"
+                          strokeWidth={2}
+                          dot={false}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Appointments Table */}
+          {(activeTab === "overview" || activeTab === "appointments") && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#F2F4F7] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-[15px] font-medium text-[#18181B]">
+                    Appointments
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] tabular-nums">
+                    {appointments.length}
+                  </span>
+                </div>
+
+                {activeTab === "overview" && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("appointments")}
+                    className="text-xs font-medium text-[#6E56CF] hover:text-[#5E46BE] cursor-pointer"
+                  >
+                    View all →
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#F2F4F7] text-[11px] font-medium uppercase tracking-wider text-[#9CA3AF]">
+                      <th className="py-3 px-6">Customer</th>
+                      <th className="py-3 px-4">Date &amp; Slot</th>
+                      <th className="py-3 px-4">Service / Payment</th>
+                      <th className="py-3 px-4">Status (Super Admin)</th>
+                      <th className="py-3 px-6 text-right">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F4F7] text-[13px]">
+                    {loadingData ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="py-10 text-center text-[#9CA3AF]"
+                        >
+                          Loading appointments…
+                        </td>
+                      </tr>
+                    ) : appointments.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="py-10 text-center text-[#9CA3AF]"
+                        >
+                          No appointments found for this customer workspace.
+                        </td>
+                      </tr>
+                    ) : (
+                      (activeTab === "overview"
+                        ? appointments.slice(0, 8)
+                        : appointments
+                      ).map((appt) => (
+                        <tr
+                          key={appt.id}
+                          className="hover:bg-[#F9FAFB] transition-colors"
+                        >
+                          <td className="py-4 px-6">
+                            <div className="flex items-center gap-3">
+                              <div className="w-8 h-8 rounded-full bg-[#F3F0FF] text-[#6E56CF] text-[11px] font-medium flex items-center justify-center shrink-0">
+                                {getInitials(appt.patient_name)}
+                              </div>
+                              <div>
+                                <p className="font-medium text-[#18181B]">
+                                  {appt.patient_name}
+                                </p>
+                                <p className="text-xs text-[#9CA3AF] font-mono">
+                                  +{appt.patient_phone}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-4 px-4 whitespace-nowrap">
+                            <p className="text-[#18181B]">
+                              {appt.appointment_date}
+                            </p>
+                            <p className="text-xs text-[#9CA3AF]">
+                              {appt.slot_time}
+                            </p>
+                          </td>
+                          <td className="py-4 px-4">
+                            <p className="text-[#18181B]">
+                              {appt.service_name || appt.treatment_reason}
+                            </p>
+                            {appt.payment_amount !== null && (
+                              <p className="text-xs font-medium text-[#2E9E76] tabular-nums">
+                                ₹{appt.payment_amount}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-4 px-4">
+                            <select
+                              aria-label={`Change status for ${appt.patient_name}`}
+                              value={appt.status}
+                              onChange={(e) =>
+                                void handleQuickStatusChange(
+                                  appt.id,
+                                  e.target.value
+                                )
+                              }
+                              className={`rounded-full border px-3 py-1 text-xs font-medium cursor-pointer focus:outline-none ${getStatusSelectStyle(appt.status)}`}
+                            >
+                              {!statuses.some(
+                                (s) =>
+                                  s.key.toUpperCase() ===
+                                  appt.status.toUpperCase()
+                              ) && (
+                                <option value={appt.status}>
+                                  {appt.status}
+                                </option>
+                              )}
+                              {statuses.map((st) => (
+                                <option key={st.id} value={st.key}>
+                                  {st.label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-4 px-6 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAppt(appt);
+                                setNextStatus(appt.status);
+                                setServiceName(appt.service_name ?? "");
+                                setPaymentAmount(
+                                  appt.payment_amount !== null
+                                    ? String(appt.payment_amount)
+                                    : ""
+                                );
+                                setStatusNote("");
+                              }}
+                              className="px-3 py-1 rounded-full text-xs font-medium text-[#6B7280] border border-[#EAECF0] hover:border-[#6E56CF] hover:text-[#6E56CF] cursor-pointer"
+                            >
+                              Manage
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* Status Registry Tab */}
+          {activeTab === "statuses" && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-[15px] font-medium text-[#18181B]">
+                    Status Registry · {workspace?.name}
+                  </h2>
+                  <p className="text-xs text-[#6B7280]">
+                    System defaults and custom statuses scoped to{" "}
+                    <span className="font-medium text-[#18181B]">
+                      {workspace?.name}
+                    </span>
+                    . Emits <code>status:&lt;KEY&gt;</code> into WhatsApp Flows.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNewStatusModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium px-3.5 py-2 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Custom Status
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {statuses.map((st) => (
+                  <div
+                    key={st.id}
+                    className="rounded-xl border border-[#EAECF0] p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium border ${PASTEL_BADGE[st.color]}`}
+                        >
+                          {st.label}
+                        </span>
+                        <span className="text-[10px] font-medium text-[#9CA3AF]">
+                          {st.is_system
+                            ? "System Default"
+                            : workspace?.name ?? "Custom"}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-[#6B7280] mt-2">
+                        status:{st.key}
+                      </p>
+                      {st.description && (
+                        <p className="text-xs text-[#6B7280] mt-1">
+                          {st.description}
+                        </p>
+                      )}
+                    </div>
+                    {!st.is_system && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteStatus(st.id)}
+                          className="text-xs text-[#D96A6A] hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Editable Miro-Style WhatsApp Flows Tab (SUPER_ADMIN) */}
+          {activeTab === "flows" && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#EAECF0] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] border border-[#E4DDFF]">
+                    Editing Flow: {workspace?.name ?? slug}
+                  </span>
+
+                  <select
+                    aria-label="Select flow to edit"
+                    value={selectedFlowId}
+                    onChange={(e) => {
+                      setSelectedFlowId(e.target.value);
+                      setInspectedNodeId(null);
+                    }}
+                    className="rounded-full border border-[#EAECF0] bg-white px-3 py-1 text-xs font-medium text-[#18181B]"
+                  >
+                    {wsFlows.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} ({f.steps.length} nodes)
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setNewFlowModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] px-3 py-1 text-xs font-medium text-[#6E56CF] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    New Flow
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`text-xs font-medium px-2.5 py-1 rounded-full ${
+                      saveStatus === "saving"
+                        ? "bg-[#FFFBEB] text-[#B47A2A]"
+                        : saveStatus === "saved"
+                          ? "bg-[#ECFDF3] text-[#2E9E76]"
+                          : saveStatus === "error"
+                            ? "bg-[#FEF3F2] text-[#D96A6A]"
+                            : "text-[#9CA3AF]"
+                    }`}
+                  >
+                    {saveStatus === "saving"
+                      ? "Saving…"
+                      : saveStatus === "saved"
+                        ? "Saved"
+                        : saveStatus === "error"
+                          ? "Save failed"
+                          : "Auto-save ready"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="relative h-[620px] w-full bg-[#fafafa]">
+                {(() => {
+                  const activeFlow =
+                    wsFlows.find((f) => f.id === selectedFlowId) ?? wsFlows[0];
+                  if (!activeFlow) {
+                    return (
+                      <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-[#9CA3AF]">
+                        <p>No flows configured for this workspace yet.</p>
+                        <button
+                          type="button"
+                          onClick={() => setNewFlowModalOpen(true)}
+                          className="rounded-full bg-[#6E56CF] text-white px-4 py-2 text-xs font-medium cursor-pointer"
+                        >
+                          + Create First Flow
+                        </button>
+                      </div>
+                    );
+                  }
+                  const inspectedStep: CanvasStep | undefined =
+                    inspectedNodeId && inspectedNodeId !== "trigger"
+                      ? activeFlow.steps.find((s) => s.id === inspectedNodeId)
+                      : undefined;
+
+                  const addNewStepAt = (
+                    pos: { x: number; y: number },
+                    opts: {
+                      nodeType: CanvasStep["node_type"];
+                      recipientType: CanvasStep["recipient_type"];
+                      timingMode?: CanvasStep["timing_mode"];
+                      delayValue?: number;
+                      delayUnit?: CanvasStep["delay_unit"];
+                    }
+                  ) => {
+                    const id = `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                    const newStep: CanvasStep = {
+                      id,
+                      flow_id: activeFlow.id,
+                      step_order: activeFlow.steps.length + 1,
+                      node_type: opts.nodeType,
+                      template_name:
+                        opts.nodeType === "MESSAGE"
+                          ? availableTemplates[0]?.name ??
+                            "appointment_confirmation_patient"
+                          : "",
+                      delay_value: opts.delayValue ?? 0,
+                      delay_unit: opts.delayUnit ?? "minutes",
+                      timing_direction:
+                        opts.timingMode === "BEFORE_APPOINTMENT"
+                          ? "before"
+                          : "immediate",
+                      timing_mode: opts.timingMode ?? "IMMEDIATE",
+                      recipient_type: opts.recipientType,
+                      branch_options:
+                        opts.nodeType === "BRANCH" || opts.nodeType === "CHOICE"
+                          ? [
+                              { key: "A", label: "Option A" },
+                              { key: "B", label: "Option B" },
+                            ]
+                          : [],
+                      position_x: pos.x,
+                      position_y: pos.y,
+                      enabled: true,
+                    };
+                    mutateActiveFlow(
+                      (f) => ({ ...f, steps: [...f.steps, newStep] }),
+                      { immediate: true }
+                    );
+                    setInspectedNodeId(id);
+                  };
+
+                  const allTemplateNames = Array.from(
+                    new Set([
+                      ...availableTemplates.map((t) => t.name),
+                      ...syncedTemplates.map((t) => t.name),
+                      "appointment_confirmation_patient",
+                      "appointment_alert_doctor",
+                      "appointment_reminder_24h",
+                    ])
+                  ).filter(Boolean);
+
+                  const currentEventKey =
+                    activeFlow.trigger_config?.eventKey ||
+                    activeFlow.trigger_event ||
+                    "booking_created";
+                  const matchedEvt = flowEvents.find(
+                    (e) => e.key === currentEventKey
+                  );
+
+                  return (
+                    <>
+                      <FlowCanvas
+                        flow={activeFlow}
+                        doctorPhone={displayPhone || "919893130360"}
+                        toolMode={toolMode}
+                        saveStatus={saveStatus}
+                        canUndo={undoStack.length > 0}
+                        canRedo={redoStack.length > 0}
+                        readOnly={false}
+                        triggerLabel={`Event: ${matchedEvt?.label ?? currentEventKey}`}
+                        triggerSubtitle={
+                          activeFlow.trigger_config?.published
+                            ? "Published · Click to edit trigger"
+                            : "Draft · Click to configure & publish"
+                        }
+                        formatTiming={(step) =>
+                          step.timing_mode === "BEFORE_APPOINTMENT"
+                            ? `⏰ T-${step.delay_value} ${step.delay_unit}`
+                            : step.delay_value > 0
+                              ? `📅 +${step.delay_value} ${step.delay_unit}`
+                              : "⚡ Immediately"
+                        }
+                        onToolModeChange={setToolMode}
+                        onOpenDrawer={(nodeId) => setInspectedNodeId(nodeId)}
+                        onAddTriggerNode={(pos) => {
+                          mutateActiveFlow(
+                            (f) => ({
+                              ...f,
+                              trigger_x: pos.x,
+                              trigger_y: pos.y,
+                            }),
+                            { immediate: true }
+                          );
+                          setInspectedNodeId("trigger");
+                        }}
+                        onAddPatientNode={(pos) =>
+                          addNewStepAt(pos, {
+                            nodeType: "MESSAGE",
+                            recipientType: "CUSTOMER",
+                          })
+                        }
+                        onAddDoctorNode={(pos) =>
+                          addNewStepAt(pos, {
+                            nodeType: "MESSAGE",
+                            recipientType: "ALERT",
+                          })
+                        }
+                        onAddBranchNode={(pos) =>
+                          addNewStepAt(pos, {
+                            nodeType: "BRANCH",
+                            recipientType: "CUSTOMER",
+                          })
+                        }
+                        onAddTimeNode={(pos) =>
+                          addNewStepAt(pos, {
+                            nodeType: "TIME",
+                            recipientType: "CUSTOMER",
+                            timingMode: "BEFORE_APPOINTMENT",
+                            delayValue: 7,
+                            delayUnit: "days",
+                          })
+                        }
+                        onAddEndNode={(pos) =>
+                          addNewStepAt(pos, {
+                            nodeType: "END",
+                            recipientType: "CUSTOMER",
+                          })
+                        }
+                        onAddBranchToNode={(stepId) => {
+                          mutateActiveFlow(
+                            (f) => {
+                              const parent = f.steps.find(
+                                (s) => s.id === stepId
+                              );
+                              if (!parent) return f;
+                              const opts = parent.branch_options ?? [];
+                              const nextChar = String.fromCharCode(
+                                65 + opts.length
+                              );
+                              const nextOpts: CanvasBranchOption[] = [
+                                ...opts,
+                                { key: nextChar, label: `Option ${nextChar}` },
+                              ];
+                              const childId = `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                              const childStep: CanvasStep = {
+                                id: childId,
+                                flow_id: f.id,
+                                step_order: f.steps.length + 1,
+                                node_type: "MESSAGE",
+                                parent_step_id: stepId,
+                                branch_key: nextChar,
+                                template_name:
+                                  allTemplateNames[0] ??
+                                  "appointment_confirmation_patient",
+                                delay_value: 0,
+                                delay_unit: "minutes",
+                                timing_direction: "immediate",
+                                timing_mode: "IMMEDIATE",
+                                recipient_type: "CUSTOMER",
+                                position_x:
+                                  (parent.position_x ?? 200) +
+                                  opts.length * 240 -
+                                  120,
+                                position_y: (parent.position_y ?? 200) + 190,
+                                enabled: true,
+                              };
+                              const newEdge: CanvasEdgeConfig = {
+                                id: `edge_${stepId}_${childId}`,
+                                source: stepId,
+                                target: childId,
+                                branch_key: nextChar,
+                                branch_label: `Option ${nextChar}`,
+                              };
+                              return {
+                                ...f,
+                                steps: [
+                                  ...f.steps.map((s) =>
+                                    s.id === stepId
+                                      ? { ...s, branch_options: nextOpts }
+                                      : s
+                                  ),
+                                  childStep,
+                                ],
+                                flow_edges: [...(f.flow_edges ?? []), newEdge],
+                              };
+                            },
+                            { immediate: true }
+                          );
+                        }}
+                        onToggleRecipient={(stepId) => {
+                          mutateActiveFlow((f) => ({
+                            ...f,
+                            steps: f.steps.map((s) =>
+                              s.id === stepId
+                                ? {
+                                    ...s,
+                                    recipient_type:
+                                      s.recipient_type === "ALERT" ||
+                                      s.recipient_type === "DOCTOR"
+                                        ? "CUSTOMER"
+                                        : "ALERT",
+                                  }
+                                : s
+                            ),
+                          }));
+                        }}
+                        onDuplicateStep={(stepId) => {
+                          mutateActiveFlow(
+                            (f) => {
+                              const orig = f.steps.find((s) => s.id === stepId);
+                              if (!orig) return f;
+                              const dupId = `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                              return {
+                                ...f,
+                                steps: [
+                                  ...f.steps,
+                                  {
+                                    ...orig,
+                                    id: dupId,
+                                    step_order: f.steps.length + 1,
+                                    position_x: (orig.position_x ?? 200) + 40,
+                                    position_y: (orig.position_y ?? 200) + 40,
+                                  },
+                                ],
+                              };
+                            },
+                            { immediate: true }
+                          );
+                        }}
+                        onDeleteStep={(stepId) => {
+                          if (inspectedNodeId === stepId) {
+                            setInspectedNodeId(null);
+                          }
+                          mutateActiveFlow(
+                            (f) => ({
+                              ...f,
+                              steps: f.steps
+                                .filter((s) => s.id !== stepId)
+                                .map((s, idx) => ({
+                                  ...s,
+                                  step_order: idx + 1,
+                                })),
+                              flow_edges: (f.flow_edges ?? []).filter(
+                                (e) =>
+                                  e.source !== stepId && e.target !== stepId
+                              ),
+                            }),
+                            { immediate: true }
+                          );
+                        }}
+                        onUndo={() => {
+                          const prevFlow = undoStack[undoStack.length - 1];
+                          if (!prevFlow) return;
+                          const currFlow = wsFlows.find(
+                            (f) => f.id === prevFlow.id
+                          );
+                          setUndoStack((u) => u.slice(0, -1));
+                          if (currFlow) {
+                            setRedoStack((r) => [...r, currFlow]);
+                          }
+                          setWsFlows((list) =>
+                            list.map((f) =>
+                              f.id === prevFlow.id ? prevFlow : f
+                            )
+                          );
+                          void persistFlow(prevFlow);
+                        }}
+                        onRedo={() => {
+                          const nextFlow = redoStack[redoStack.length - 1];
+                          if (!nextFlow) return;
+                          const currFlow = wsFlows.find(
+                            (f) => f.id === nextFlow.id
+                          );
+                          setRedoStack((r) => r.slice(0, -1));
+                          if (currFlow) {
+                            setUndoStack((u) => [...u, currFlow]);
+                          }
+                          setWsFlows((list) =>
+                            list.map((f) =>
+                              f.id === nextFlow.id ? nextFlow : f
+                            )
+                          );
+                          void persistFlow(nextFlow);
+                        }}
+                        onNodePositionsChange={(triggerPos, stepPositions) => {
+                          mutateActiveFlow((f) => ({
+                            ...f,
+                            trigger_x: triggerPos ? triggerPos.x : f.trigger_x,
+                            trigger_y: triggerPos ? triggerPos.y : f.trigger_y,
+                            steps: f.steps.map((s) =>
+                              stepPositions[s.id]
+                                ? {
+                                    ...s,
+                                    position_x: stepPositions[s.id].x,
+                                    position_y: stepPositions[s.id].y,
+                                  }
+                                : s
+                            ),
+                          }));
+                        }}
+                        onEdgesUpdate={(edges) => {
+                          mutateActiveFlow((f) => ({
+                            ...f,
+                            flow_edges: edges,
+                          }));
+                        }}
+                      />
+
+                      {inspectedNodeId && (
+                        <aside className="absolute top-3 right-3 bottom-3 z-20 w-84 bg-white/95 backdrop-blur-md rounded-2xl border border-[#EAECF0] shadow-sm p-4 space-y-4 overflow-y-auto">
+                          <div className="flex items-center justify-between border-b border-[#F2F4F7] pb-2.5">
+                            <span className="text-xs font-semibold text-[#18181B]">
+                              {inspectedNodeId === "trigger"
+                                ? "Trigger Settings"
+                                : "Node Inspector"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setInspectedNodeId(null)}
+                              className="p-1 rounded-lg text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          {inspectedNodeId === "trigger" ? (
+                            <div className="space-y-4 text-xs">
+                              <div>
+                                <label className="block text-[#6B7280] font-medium mb-1">
+                                  Event Source
+                                </label>
+                                <select
+                                  value={currentEventKey}
+                                  onChange={(e) => {
+                                    const nextKey = e.target.value;
+                                    mutateActiveFlow((f) => ({
+                                      ...f,
+                                      trigger_event: nextKey,
+                                      trigger_config: {
+                                        ...f.trigger_config,
+                                        eventKey: nextKey,
+                                        triggerType: "EVENT",
+                                      },
+                                    }));
+                                  }}
+                                  className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs text-[#18181B]"
+                                >
+                                  {flowEvents.length === 0 && (
+                                    <option value={currentEventKey}>
+                                      {currentEventKey}
+                                    </option>
+                                  )}
+                                  {flowEvents.map((ev) => (
+                                    <option key={ev.key} value={ev.key}>
+                                      {ev.label} ({ev.key})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {currentEventKey === "keyword_match" && (
+                                <div>
+                                  <label className="block text-[#6B7280] font-medium mb-1">
+                                    Keyword Filter
+                                  </label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. MENU, BOOK"
+                                    value={
+                                      activeFlow.trigger_config?.keyword ?? ""
+                                    }
+                                    onChange={(e) =>
+                                      mutateActiveFlow((f) => ({
+                                        ...f,
+                                        trigger_config: {
+                                          ...f.trigger_config,
+                                          keyword: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                                  />
+                                </div>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  mutateActiveFlow(
+                                    (f) => ({
+                                      ...f,
+                                      trigger_config: {
+                                        ...f.trigger_config,
+                                        eventKey:
+                                          f.trigger_config?.eventKey ||
+                                          f.trigger_event,
+                                        published: true,
+                                      },
+                                    }),
+                                    { immediate: true }
+                                  );
+                                  setInspectedNodeId(null);
+                                  showToast("Trigger published to canvas!");
+                                }}
+                                className="w-full rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium py-2 transition-colors cursor-pointer"
+                              >
+                                Publish Trigger
+                              </button>
+                            </div>
+                          ) : inspectedStep ? (
+                            <div className="space-y-3.5 text-xs">
+                              <div className="flex items-center justify-between">
+                                <span className="inline-flex px-2.5 py-0.5 rounded-full bg-[#F3F0FF] text-[#6E56CF] font-medium">
+                                  {inspectedStep.node_type ?? "MESSAGE"}
+                                </span>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={inspectedStep.enabled}
+                                    onChange={(e) =>
+                                      mutateActiveFlow((f) => ({
+                                        ...f,
+                                        steps: f.steps.map((s) =>
+                                          s.id === inspectedStep.id
+                                            ? { ...s, enabled: e.target.checked }
+                                            : s
+                                        ),
+                                      }))
+                                    }
+                                  />
+                                  <span className="text-[#6B7280]">Active</span>
+                                </label>
+                              </div>
+
+                              <div>
+                                <label className="block text-[#6B7280] font-medium mb-1">
+                                  Recipient
+                                </label>
+                                <select
+                                  value={
+                                    inspectedStep.recipient_type === "DOCTOR" ||
+                                    inspectedStep.recipient_type === "ALERT"
+                                      ? "ALERT"
+                                      : "CUSTOMER"
+                                  }
+                                  onChange={(e) =>
+                                    mutateActiveFlow((f) => ({
+                                      ...f,
+                                      steps: f.steps.map((s) =>
+                                        s.id === inspectedStep.id
+                                          ? {
+                                              ...s,
+                                              recipient_type: e.target.value as
+                                                | "CUSTOMER"
+                                                | "ALERT",
+                                            }
+                                          : s
+                                      ),
+                                    }))
+                                  }
+                                  className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs text-[#18181B]"
+                                >
+                                  <option value="CUSTOMER">
+                                    Customer (Booked Number)
+                                  </option>
+                                  <option value="ALERT">
+                                    Alert ({displayPhone || "919893130360"})
+                                  </option>
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[#6B7280] font-medium mb-1">
+                                  Meta Template
+                                </label>
+                                <select
+                                  value={inspectedStep.template_name || ""}
+                                  onChange={(e) =>
+                                    mutateActiveFlow((f) => ({
+                                      ...f,
+                                      steps: f.steps.map((s) =>
+                                        s.id === inspectedStep.id
+                                          ? {
+                                              ...s,
+                                              template_name: e.target.value,
+                                            }
+                                          : s
+                                      ),
+                                    }))
+                                  }
+                                  className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs font-mono text-[#18181B]"
+                                >
+                                  <option value="">Select template…</option>
+                                  {allTemplateNames.map((name) => (
+                                    <option key={name} value={name}>
+                                      {name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[#6B7280] font-medium mb-1">
+                                  Timing Rule
+                                </label>
+                                <select
+                                  value={
+                                    inspectedStep.timing_mode ?? "IMMEDIATE"
+                                  }
+                                  onChange={(e) => {
+                                    const mode = e.target.value as NonNullable<
+                                      CanvasStep["timing_mode"]
+                                    >;
+                                    mutateActiveFlow((f) => ({
+                                      ...f,
+                                      steps: f.steps.map((s) =>
+                                        s.id === inspectedStep.id
+                                          ? {
+                                              ...s,
+                                              timing_mode: mode,
+                                              timing_direction:
+                                                mode === "BEFORE_APPOINTMENT"
+                                                  ? "before"
+                                                  : mode === "IMMEDIATE"
+                                                    ? "immediate"
+                                                    : "after",
+                                            }
+                                          : s
+                                      ),
+                                    }));
+                                  }}
+                                  className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs text-[#18181B] mb-2"
+                                >
+                                  <option value="IMMEDIATE">Immediate</option>
+                                  <option value="BEFORE_APPOINTMENT">
+                                    Before Appointment (T-minus)
+                                  </option>
+                                  <option value="DELAY_AFTER_TRIGGER">
+                                    Delay After Trigger
+                                  </option>
+                                  <option value="AFTER_PARENT">
+                                    After Parent Node
+                                  </option>
+                                </select>
+
+                                {inspectedStep.timing_mode !== "IMMEDIATE" && (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={inspectedStep.delay_value}
+                                      onChange={(e) =>
+                                        mutateActiveFlow((f) => ({
+                                          ...f,
+                                          steps: f.steps.map((s) =>
+                                            s.id === inspectedStep.id
+                                              ? {
+                                                  ...s,
+                                                  delay_value: Math.max(
+                                                    0,
+                                                    Number(e.target.value)
+                                                  ),
+                                                }
+                                              : s
+                                          ),
+                                        }))
+                                      }
+                                      className="rounded-xl border border-[#EAECF0] px-3 py-1.5 text-xs"
+                                    />
+                                    <select
+                                      value={inspectedStep.delay_unit}
+                                      onChange={(e) =>
+                                        mutateActiveFlow((f) => ({
+                                          ...f,
+                                          steps: f.steps.map((s) =>
+                                            s.id === inspectedStep.id
+                                              ? {
+                                                  ...s,
+                                                  delay_unit: e.target
+                                                    .value as CanvasStep["delay_unit"],
+                                                }
+                                              : s
+                                          ),
+                                        }))
+                                      }
+                                      className="rounded-xl border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs"
+                                    >
+                                      <option value="minutes">minutes</option>
+                                      <option value="hours">hours</option>
+                                      <option value="days">days</option>
+                                    </select>
+                                  </div>
+                                )}
+                              </div>
+
+                              {(inspectedStep.node_type === "BRANCH" ||
+                                inspectedStep.node_type === "CHOICE" ||
+                                (inspectedStep.branch_options?.length ?? 0) >
+                                  0) && (
+                                <div className="space-y-2 pt-2 border-t border-[#F2F4F7]">
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-medium text-[#18181B]">
+                                      Branch Options
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        mutateActiveFlow((f) => ({
+                                          ...f,
+                                          steps: f.steps.map((s) => {
+                                            if (s.id !== inspectedStep.id)
+                                              return s;
+                                            const opts = s.branch_options ?? [];
+                                            const nextChar =
+                                              String.fromCharCode(
+                                                65 + opts.length
+                                              );
+                                            return {
+                                              ...s,
+                                              branch_options: [
+                                                ...opts,
+                                                {
+                                                  key: nextChar,
+                                                  label: `Option ${nextChar}`,
+                                                },
+                                              ],
+                                            };
+                                          }),
+                                        }))
+                                      }
+                                      className="text-[11px] font-medium text-[#6E56CF] cursor-pointer"
+                                    >
+                                      + Add Option
+                                    </button>
+                                  </div>
+                                  {(inspectedStep.branch_options ?? []).map(
+                                    (opt) => (
+                                      <div
+                                        key={opt.key}
+                                        className="flex items-center gap-2"
+                                      >
+                                        <span className="px-2 py-1 rounded-md bg-[#F3F0FF] text-[#6E56CF] font-mono text-[11px]">
+                                          {opt.key}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={opt.label}
+                                          onChange={(e) =>
+                                            mutateActiveFlow((f) => ({
+                                              ...f,
+                                              steps: f.steps.map((s) =>
+                                                s.id === inspectedStep.id
+                                                  ? {
+                                                      ...s,
+                                                      branch_options: (
+                                                        s.branch_options ?? []
+                                                      ).map((o) =>
+                                                        o.key === opt.key
+                                                          ? {
+                                                              ...o,
+                                                              label:
+                                                                e.target.value,
+                                                            }
+                                                          : o
+                                                      ),
+                                                    }
+                                                  : s
+                                              ),
+                                            }))
+                                          }
+                                          className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1 text-xs"
+                                        />
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+                        </aside>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            </section>
+          )}
+
+          {/* New Flow Modal */}
+          {newFlowModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
+              <div className="w-full max-w-sm rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+                  <h3 className="text-[15px] font-medium text-[#18181B]">
+                    + New WhatsApp Flow
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setNewFlowModalOpen(false)}
+                    className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <form onSubmit={handleCreateNewFlow} className="p-5 space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium text-[#18181B] mb-1">
+                      Flow Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Post-Visit Follow Up"
+                      value={newFlowName}
+                      onChange={(e) => setNewFlowName(e.target.value)}
+                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs focus:outline-none focus:border-[#6E56CF]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNewFlowModalOpen(false)}
+                      className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={creatingFlow}
+                      className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                    >
+                      {creatingFlow ? "Creating…" : "Create Flow"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Audit Logs Tab */}
+          {activeTab === "audit" && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-[15px] font-medium text-[#18181B]">
+                    Audit Logs
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] tabular-nums">
+                    {auditLogs.length}
+                  </span>
+                </div>
+                <span className="text-xs text-[#9CA3AF]">
+                  Scoped to {workspace?.name ?? slug}
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#F2F4F7] text-[11px] font-medium uppercase tracking-wider text-[#9CA3AF]">
+                      <th className="py-3 px-6">Timestamp</th>
+                      <th className="py-3 px-4">Who</th>
+                      <th className="py-3 px-4">Action</th>
+                      <th className="py-3 px-4">Change Summary</th>
+                      <th className="py-3 px-6 text-right">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F4F7] text-[13px]">
+                    {auditLogs.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="py-10 text-center text-[#9CA3AF]"
+                        >
+                          No audit logs recorded for these filters yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      auditLogs.map((log) => (
+                        <tr
+                          key={log.id}
+                          className="hover:bg-[#F9FAFB] transition-colors"
+                        >
+                          <td className="py-3.5 px-6 text-xs text-[#6B7280] whitespace-nowrap">
+                            {new Date(log.created_at).toLocaleString()}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-[#18181B]">
+                                {log.actor_name || "System"}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F3F0FF] text-[#6E56CF] border border-[#E4DDFF]">
+                                {log.actor_role}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#ECFDF3] text-[#2E9E76] border border-[#D1F7E3]">
+                              {log.action}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-[#18181B] max-w-md truncate">
+                            {log.summary}
+                          </td>
+                          <td className="py-3.5 px-6 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedAuditLog(log)}
+                              className="px-3 py-1 rounded-full text-xs font-medium text-[#6B7280] border border-[#EAECF0] hover:border-[#6E56CF] hover:text-[#6E56CF] cursor-pointer"
+                            >
+                              Diff
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* Settings Tab */}
+          {activeTab === "settings" && workspace && (
+            <div className="space-y-6">
+              <section className="bg-white rounded-2xl border border-[#EAECF0] p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-[15px] font-medium text-[#18181B]">
+                    Workspace Profile
+                  </h2>
+                  <span
+                    title={workspace.is_active ? "Active" : "Inactive"}
+                    aria-label={workspace.is_active ? "Active" : "Inactive"}
+                    className={`h-2 w-2 rounded-full ${
+                      workspace.is_active ? "bg-emerald-500" : "bg-slate-300"
+                    }`}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="rounded-xl border border-[#EAECF0] p-4">
+                    <p className="text-[#9CA3AF]">Customer Name</p>
+                    <p className="text-sm font-medium text-[#18181B] mt-1">
+                      {workspace.name}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#EAECF0] p-4">
+                    <p className="text-[#9CA3AF]">Public Booking URL</p>
+                    <p className="text-sm font-mono text-[#6E56CF] mt-1">
+                      /book/{workspace.slug}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#EAECF0] p-4">
+                    <p className="text-[#9CA3AF]">Industry Preset</p>
+                    <p className="text-sm font-medium text-[#18181B] mt-1">
+                      {workspace.industry}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#EAECF0] p-4">
+                    <p className="text-[#9CA3AF]">Workspace ID</p>
+                    <p className="text-sm font-mono text-[#18181B] mt-1">
+                      {workspace.id}
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              {/* SUPER_ADMIN-only Meta WABA Configuration */}
+              <section className="bg-white rounded-2xl border border-[#EAECF0] p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-[15px] font-medium text-[#18181B]">
+                        WhatsApp Business API (WABA)
+                      </h2>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F3F0FF] text-[#6E56CF] border border-[#E4DDFF]">
+                        Super Admin Only
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#6B7280] mt-1">
+                      Dedicated Meta WABA credentials for {workspace.name}.
+                      Access tokens are stored server-side and never exposed to
+                      client users.
+                    </p>
+                  </div>
+
+                  {wabaTestResult && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${
+                        wabaTestResult.ok
+                          ? "bg-[#ECFDF3] text-[#2E9E76] border-[#D1F7E3]"
+                          : "bg-[#FEF3F2] text-[#D96A6A] border-[#FCE0DD]"
+                      }`}
+                    >
+                      {wabaTestResult.message}
+                    </span>
+                  )}
+                </div>
+
+                <form onSubmit={handleSaveWabaConfig} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#18181B] mb-1">
+                        WABA ID
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 1557284909602928"
+                        value={wabaId}
+                        onChange={(e) => setWabaId(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6E56CF]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#18181B] mb-1">
+                        Phone Number ID
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 1501687799702931"
+                        value={phoneNumberId}
+                        onChange={(e) => setPhoneNumberId(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6E56CF]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#18181B] mb-1">
+                        Permanent Access Token{" "}
+                        {hasAccessToken && (
+                          <span className="text-[11px] font-normal text-[#2E9E76]">
+                            (Stored: {maskedAccessToken})
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        placeholder={
+                          hasAccessToken
+                            ? maskedAccessToken || "EAAG•••••••"
+                            : "Paste permanent Meta token (EAAG...)"
+                        }
+                        value={accessTokenInput}
+                        onChange={(e) => setAccessTokenInput(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6E56CF]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#18181B] mb-1">
+                        Display Phone Number
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="+91 98931 30360"
+                        value={displayPhone}
+                        onChange={(e) => setDisplayPhone(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6E56CF]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#18181B] mb-1">
+                        Webhook Verify Token
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          placeholder="waba_verify_..."
+                          value={verifyToken}
+                          onChange={(e) => setVerifyToken(e.target.value)}
+                          className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6E56CF]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVerifyToken(
+                              `waba_${Math.random().toString(36).slice(2, 12)}`
+                            )
+                          }
+                          className="px-3 py-2 rounded-xl border border-[#EAECF0] text-xs font-medium text-[#6E56CF] hover:bg-[#F3F0FF] cursor-pointer shrink-0"
+                        >
+                          Generate
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#18181B] mb-1">
+                        Meta Webhook Callback URL
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={`/api/webhook/whatsapp?workspace=${workspace.slug}`}
+                          className="w-full rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-3 py-2 text-xs font-mono text-[#6B7280]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fullUrl =
+                              typeof window !== "undefined"
+                                ? `${window.location.origin}/api/webhook/whatsapp?workspace=${workspace.slug}`
+                                : `/api/webhook/whatsapp?workspace=${workspace.slug}`;
+                            void navigator.clipboard.writeText(fullUrl);
+                            setCopiedWebhook(true);
+                            setTimeout(() => setCopiedWebhook(false), 2000);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#EAECF0] text-xs font-medium text-[#4B5563] hover:bg-[#F9FAFB] cursor-pointer shrink-0"
+                        >
+                          {copiedWebhook ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#2E9E76]" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                    <button
+                      type="submit"
+                      disabled={savingWaba}
+                      className="rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium px-4 py-2 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {savingWaba ? "Saving…" : "Save WABA Config"}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={testingWaba}
+                      onClick={handleTestWabaConnection}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] text-xs font-medium text-[#18181B] px-4 py-2 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <Wifi className="w-3.5 h-3.5 text-[#6E56CF]" />
+                      {testingWaba ? "Testing…" : "Test Connection"}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={syncingTemplates}
+                      onClick={handleSyncWabaTemplates}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] text-xs font-medium text-[#18181B] px-4 py-2 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-[#6E56CF] ${
+                          syncingTemplates ? "animate-spin" : ""
+                        }`}
+                      />
+                      {syncingTemplates ? "Syncing…" : "Sync Templates"}
+                    </button>
+                  </div>
+                </form>
+
+                {syncedTemplates.length > 0 && (
+                  <div className="rounded-xl border border-[#EAECF0] bg-[#F9FAFB] p-4 space-y-2">
+                    <p className="text-xs font-medium text-[#18181B]">
+                      Synced Meta Templates ({syncedTemplates.length})
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {syncedTemplates.map((tpl) => (
+                        <span
+                          key={tpl.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#EAECF0] text-[11px] font-mono text-[#18181B]"
+                        >
+                          <span>{tpl.name}</span>
+                          <span className="text-[10px] text-[#2E9E76]">
+                            {tpl.status}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Audit Log JSON Diff Modal */}
+      {selectedAuditLog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+              <div>
+                <h3 className="text-[15px] font-medium text-[#18181B]">
+                  Audit Log Diff · {selectedAuditLog.action}
+                </h3>
+                <p className="text-xs text-[#6B7280]">
+                  {selectedAuditLog.summary}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAuditLog(null)}
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <pre className="rounded-xl bg-[#F9FAFB] border border-[#EAECF0] p-3.5 text-[11px] font-mono text-[#18181B] overflow-x-auto max-h-80">
+                {JSON.stringify(selectedAuditLog.metadata_json, null, 2)}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Update Status Details Modal */}
+      {editingAppt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+              <div>
+                <h3 className="text-[15px] font-medium text-[#18181B]">
+                  Update Appointment Status
+                </h3>
+                <p className="text-xs text-[#6B7280]">
+                  {editingAppt.patient_name} · {editingAppt.workspace_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAppt(null)}
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStatusUpdate} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-[#18181B] mb-1">
+                  New Status (Emits <code>status:{nextStatus}</code>)
+                </label>
+                <select
+                  value={nextStatus}
+                  onChange={(e) => setNextStatus(e.target.value)}
+                  className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs font-medium text-[#18181B]"
+                >
+                  {statuses.map((st) => (
+                    <option key={st.id} value={st.key}>
+                      {st.label} ({st.key})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#18181B] mb-1">
+                    Service Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Dental Implant"
+                    value={serviceName}
+                    onChange={(e) => setServiceName(e.target.value)}
+                    className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#18181B] mb-1">
+                    Payment Amount ₹ (Optional)
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="e.g. 15000"
+                    value={paymentAmount}
+                    onChange={(e) => setPaymentAmount(e.target.value)}
+                    className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#18181B] mb-1">
+                  Audit Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Purchased implant package"
+                  value={statusNote}
+                  onChange={(e) => setStatusNote(e.target.value)}
+                  className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                />
+              </div>
+
+              {editingAppt.statusLogs.length > 0 && (
+                <div className="rounded-xl bg-[#F9FAFB] border border-[#EAECF0] p-3 space-y-1.5 max-h-32 overflow-y-auto">
+                  <p className="text-[10px] font-medium uppercase tracking-wider text-[#9CA3AF]">
+                    Status Audit History
+                  </p>
+                  {editingAppt.statusLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="text-[11px] text-[#18181B] flex items-center justify-between gap-2"
+                    >
+                      <span>
+                        {log.old_status ?? "—"} →{" "}
+                        <span className="font-medium">{log.new_status}</span>
+                        {log.service_name ? ` (${log.service_name})` : ""}
+                      </span>
+                      <span className="text-[10px] text-[#9CA3AF]">
+                        {new Date(log.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingAppt(null)}
+                  className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] hover:bg-[#F9FAFB] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updatingStatus}
+                  className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                >
+                  {updatingStatus ? "Saving…" : "Save & Trigger Flow"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Custom Status Modal (Auto-bound to current workspace) */}
+      {newStatusModalOpen && workspace && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+              <div>
+                <h3 className="text-[15px] font-medium text-[#18181B]">
+                  + Add Custom Status
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Adding status for:{" "}
+                  <span className="font-medium text-[#6E56CF]">
+                    {workspace.name}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewStatusModalOpen(false)}
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateStatus} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-[#18181B] mb-1">
+                  Status Label
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Follow-Up Scheduled"
+                  value={newStatusLabel}
+                  onChange={(e) => setNewStatusLabel(e.target.value)}
+                  className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs focus:outline-none focus:border-[#6E56CF]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#18181B] mb-1">
+                  Pastel Color
+                </label>
+                <select
+                  value={newStatusColor}
+                  onChange={(e) =>
+                    setNewStatusColor(e.target.value as StatusItem["color"])
+                  }
+                  className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs"
+                >
+                  <option value="purple">Lavender (#6E56CF)</option>
+                  <option value="emerald">Soft Emerald (#2E9E76)</option>
+                  <option value="blue">Soft Slate Blue (#8BA4F9)</option>
+                  <option value="amber">Warm Sand (#E8C284)</option>
+                  <option value="rose">Muted Coral (#D96A6A)</option>
+                  <option value="slate">Neutral Slate</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#18181B] mb-1">
+                  Description
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="When should this status be used?"
+                  value={newStatusDesc}
+                  onChange={(e) => setNewStatusDesc(e.target.value)}
+                  className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setNewStatusModalOpen(false)}
+                  className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] hover:bg-[#F9FAFB] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingStatus}
+                  className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                >
+                  {creatingStatus ? "Creating…" : "Create Status"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
