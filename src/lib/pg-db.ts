@@ -34,8 +34,12 @@ import { normalizeWhatsAppPhone } from "@/lib/whatsapp";
 
 export const DEFAULT_WORKSPACE_ID = "ws_demo_clinic";
 
+function getDatabaseUrl(): string | undefined {
+  return (process.env.DATABASE_URL || process.env.database_url)?.trim() || undefined;
+}
+
 export function hasPostgres(): boolean {
-  return Boolean(process.env.DATABASE_URL?.trim());
+  return Boolean(getDatabaseUrl());
 }
 
 const globalForPool = globalThis as unknown as {
@@ -48,7 +52,7 @@ type SqlTagFn = (
 ) => Promise<Record<string, unknown>[]>;
 
 function getSql(): SqlTagFn {
-  const url = process.env.DATABASE_URL?.trim();
+  const url = getDatabaseUrl();
   if (!url) {
     throw new Error("DATABASE_URL is not configured.");
   }
