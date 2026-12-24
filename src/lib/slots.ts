@@ -635,7 +635,6 @@ export function getSlotsForDate(
 ): TimeSlot[] {
   const { year, monthIndex, day } = parseDateKey(dateKey);
   const weekday = new Date(year, monthIndex, day).getDay();
-  if (weekday === 0) return [];
 
   const overrides = dateOverrides ?? EMPTY_OVERRIDES;
   const weekly = weeklySchedule ?? DEFAULT_WEEKLY_SCHEDULE;
@@ -815,9 +814,6 @@ export function getDayStatus(
   dateKey: string,
   holidaysMap?: Record<string, HolidayInfo>
 ): DayStatus {
-  if (isSundayDate(dateKey)) {
-    return { type: "sunday" };
-  }
   const map = holidaysMap ?? HOLIDAYS;
   const holiday = map[dateKey];
   if (holiday) {

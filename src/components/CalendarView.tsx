@@ -95,12 +95,10 @@ export function CalendarView({
 
       {/* Weekday Labels */}
       <div className="grid grid-cols-7 gap-1.5 mb-2">
-        {WEEKDAYS.map((day, idx) => (
+        {WEEKDAYS.map((day) => (
           <div
             key={day}
-            className={`text-center text-[11px] font-semibold uppercase tracking-wider py-1.5 ${
-              idx === 0 ? "text-slate-400" : "text-[#64748B]"
-            }`}
+            className="text-center text-[11px] font-semibold uppercase tracking-wider py-1.5 text-[#64748B]"
           >
             {day}
           </div>
@@ -123,13 +121,7 @@ export function CalendarView({
           let tooltipText = "";
           let statusLabel = "Available";
 
-          if (status.type === "sunday") {
-            statusLabel = "Sunday — Closed • Weekend";
-            tooltipText = "Closed • Weekend";
-            cellStyle = isSelected
-              ? "bg-slate-200 text-slate-800 border-slate-400 ring-2 ring-slate-300 shadow-xs"
-              : "bg-[repeating-linear-gradient(135deg,#f8fafc,#f8fafc_4px,#f1f5f9_4px,#f1f5f9_8px)] text-slate-400 border-slate-200/70 hover:border-slate-300 hover:text-slate-600";
-          } else if (status.type === "holiday") {
+          if (status.type === "holiday") {
             statusLabel = `Holiday: ${status.name}`;
             tooltipText = status.name;
             indicatorColor = isSelected ? "bg-amber-700" : "bg-amber-500";
@@ -187,10 +179,6 @@ export function CalendarView({
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
           <span>Holiday</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-slate-200 border border-slate-300" />
-          <span>Sunday (Closed)</span>
         </div>
       </div>
     </section>
