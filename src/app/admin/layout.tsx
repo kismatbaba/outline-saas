@@ -8,11 +8,14 @@ import {
   Bell,
   CalendarDays,
   CalendarRange,
+  ExternalLink,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   MessageSquare,
+  PanelLeft,
+  PanelLeftClose,
   Search,
   Settings,
   Users,
@@ -95,8 +98,27 @@ export default function AdminLayout({
   const [authError, setAuthError] = useState("");
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [globalSearch, setGlobalSearch] = useState("");
   const [failedCount, setFailedCount] = useState(0);
+
+  // Sync cookie-based /login session into /admin so workspace users aren't prompted twice
+  useEffect(() => {
+    if (isAuthenticated) return;
+    let active = true;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { user?: { role?: string } } | null) => {
+        if (!active || !data?.user) return;
+        if (data.user.role === "ADMIN" || data.user.role === "STAFF") {
+          setAdminAuth(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -242,27 +264,23 @@ export default function AdminLayout({
           : pathname.startsWith(item.href);
 
     return (
-      <div className="relative group" key={item.href}>
-        <Link
-          href={item.href}
-          onClick={() => setMobileMenuOpen(false)}
-          aria-label={item.label}
-          className={`w-10 h-10 mx-auto flex items-center justify-center rounded-xl transition-colors ${
-            isActive
-              ? "bg-[#F3F0FF] text-[#6E56CF]"
-              : "text-[#6B7280] hover:text-[#18181B] hover:bg-[#F9FAFB]"
+      <Link
+        key={item.href}
+        href={item.href}
+        onClick={() => setMobileMenuOpen(false)}
+        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors ${
+          isActive
+            ? "bg-[#F3F0FF] text-[#6E56CF]"
+            : "text-[#4B5563] hover:bg-[#F9FAFB] hover:text-[#18181B]"
+        }`}
+      >
+        <Icon
+          className={`w-4 h-4 shrink-0 stroke-[1.6] ${
+            isActive ? "text-[#6E56CF]" : "text-[#6B7280]"
           }`}
-        >
-          <Icon className="w-[18px] h-[18px] shrink-0 stroke-[1.5]" />
-        </Link>
-        <span
-          role="tooltip"
-          className="hidden lg:block absolute left-full ml-3 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap bg-white text-[#18181B] text-xs font-medium px-2.5 py-1.5 rounded-lg shadow-sm border border-[#EAECF0] pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150"
-        >
-          <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white border-l border-b border-[#EAECF0] rotate-45" />
-          {item.label}
-        </span>
-      </div>
+        />
+        <span className="truncate">{item.label}</span>
+      </Link>
     );
   };
 
@@ -292,100 +310,144 @@ export default function AdminLayout({
         </button>
       </div>
 
-      {/* Slim Icon-Only Left Rail (w-16, #FFFFFF, border #EAECF0) */}
+      {/* Full Labeled Left Sidebar (w-60, matching Super Admin sidebar) */}
       <aside
         className={`${
           mobileMenuOpen ? "flex" : "hidden"
-        } lg:flex flex-col w-full lg:w-16 bg-white border-r border-[#EAECF0] shrink-0 lg:sticky lg:top-0 lg:h-screen py-3 items-center`}
+        } lg:flex flex-col shrink-0 bg-white border-r border-[#EAECF0] justify-between lg:sticky lg:top-0 lg:h-screen z-30 transition-all duration-200 overflow-hidden ${
+          sidebarCollapsed ? "lg:w-0 lg:border-r-0" : "w-full lg:w-60"
+        }`}
       >
-        {/* Brand Monogram */}
-        <Link
-          href="/admin"
-          className="hidden lg:flex w-10 h-10 rounded-xl bg-[#F3F0FF] border border-[#E4DDFF] text-[#6E56CF] font-semibold text-xs items-center justify-center mb-5"
-          title="Outline CRM"
-        >
-          O
-        </Link>
+        <div className="w-full lg:w-60 flex flex-col flex-1 min-h-0">
+          {/* Top Brand Area */}
+          <Link
+            href="/admin"
+            onClick={() => setMobileMenuOpen(false)}
+            className="hidden lg:flex h-16 px-4 border-b border-[#EAECF0] items-center gap-3 shrink-0"
+          >
+            <div className="w-9 h-9 rounded-xl bg-[#F3F0FF] text-[#6E56CF] font-semibold text-sm flex items-center justify-center shrink-0">
+              O
+            </div>
+            <div className="min-w-0">
+              <p className="text-[14px] font-semibold text-[#18181B] leading-tight truncate">
+                Outline
+              </p>
+              <p className="text-[11px] text-[#9CA3AF] leading-tight mt-0.5">
+                Workspace CRM
+              </p>
+            </div>
+          </Link>
 
-        {/* Primary Icon Navigation */}
-        <nav className="flex-1 w-full flex flex-row lg:flex-col items-center justify-center lg:justify-start gap-2 px-2">
-          {MAIN_NAV_ITEMS.map(renderNavLink)}
-          <div className="hidden lg:block w-6 h-px bg-[#EAECF0] my-1.5" />
-          {AUTOMATION_NAV_ITEMS.map(renderNavLink)}
-        </nav>
+          {/* Primary Navigation */}
+          <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+            <div className="space-y-1">
+              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                Workspace
+              </p>
+              <nav className="space-y-1">
+                {MAIN_NAV_ITEMS.map(renderNavLink)}
+              </nav>
+            </div>
 
-        {/* Bottom Utility Icons: Settings, Profile Avatar, Logout */}
-        <div className="hidden lg:flex flex-col items-center gap-2 pt-3 border-t border-[#EAECF0] w-full">
-          <div className="relative group">
-            <Link
-              href="/admin/schedule"
-              aria-label="Settings"
-              className="w-10 h-10 flex items-center justify-center rounded-xl text-[#6B7280] hover:text-[#18181B] hover:bg-[#F9FAFB] transition-colors"
-            >
-              <Settings className="w-[18px] h-[18px] stroke-[1.5]" />
-            </Link>
-            <span
-              role="tooltip"
-              className="absolute left-full ml-3 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap bg-white text-[#18181B] text-xs font-medium px-2.5 py-1.5 rounded-lg shadow-sm border border-[#EAECF0] pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150"
-            >
-              <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white border-l border-b border-[#EAECF0] rotate-45" />
-              Settings
-            </span>
+            <div className="space-y-1">
+              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                Automation
+              </p>
+              <nav className="space-y-1">
+                {AUTOMATION_NAV_ITEMS.map(renderNavLink)}
+              </nav>
+            </div>
           </div>
 
-          <div className="relative group">
+          {/* Bottom Anchored Footer */}
+          <div className="border-t border-[#EAECF0] p-3 space-y-2 shrink-0">
+            <Link
+              href="/admin/settings"
+              onClick={() => setMobileMenuOpen(false)}
+              className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+                pathname.startsWith("/admin/settings")
+                  ? "bg-[#F3F0FF] text-[#6E56CF]"
+                  : "text-[#4B5563] hover:bg-[#F9FAFB] hover:text-[#18181B]"
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5 text-[#6B7280]" strokeWidth={1.6} />
+              <span>Settings</span>
+            </Link>
+
             <Link
               href="/"
-              aria-label="Public Booking Page"
-              className="w-8 h-8 rounded-full bg-[#F3F0FF] border border-[#E4DDFF] text-[#6E56CF] text-[11px] font-semibold flex items-center justify-center"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-[#4B5563] hover:bg-[#F9FAFB] hover:text-[#18181B] transition-colors"
             >
-              NB
+              <ExternalLink className="w-3.5 h-3.5 text-[#6B7280]" strokeWidth={1.6} />
+              <span>Public Booking Page</span>
             </Link>
-            <span
-              role="tooltip"
-              className="absolute left-full ml-3 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap bg-white text-[#18181B] text-xs font-medium px-2.5 py-1.5 rounded-lg shadow-sm border border-[#EAECF0] pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150"
-            >
-              <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white border-l border-b border-[#EAECF0] rotate-45" />
-              Dr. Nikita Bhatnagar · Public Page
-            </span>
-          </div>
 
-          <div className="relative group">
-            <button
-              type="button"
-              onClick={() => setAdminAuth(false)}
-              aria-label="Sign Out"
-              className="w-10 h-10 flex items-center justify-center rounded-xl text-[#9CA3AF] hover:text-[#D96A6A] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
-            >
-              <LogOut className="w-[18px] h-[18px] stroke-[1.5]" />
-            </button>
-            <span
-              role="tooltip"
-              className="absolute left-full ml-3 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap bg-white text-[#18181B] text-xs font-medium px-2.5 py-1.5 rounded-lg shadow-sm border border-[#EAECF0] pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150"
-            >
-              <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white border-l border-b border-[#EAECF0] rotate-45" />
-              Sign Out
-            </span>
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F9FAFB] border border-[#EAECF0] px-2.5 py-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-[#F3F0FF] text-[#6E56CF] text-xs font-semibold flex items-center justify-center shrink-0">
+                  WA
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[#18181B] truncate">
+                    Workspace Admin
+                  </p>
+                  <p className="text-[10px] text-[#6B7280] truncate">
+                    {email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void fetch("/api/auth/logout", { method: "POST" });
+                  setAdminAuth(false);
+                }}
+                title="Sign Out"
+                aria-label="Sign Out"
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#D96A6A] hover:bg-[#FEF3F2] transition-colors cursor-pointer shrink-0"
+              >
+                <LogOut className="w-4 h-4" strokeWidth={1.6} />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
 
       {/* Main Column: Clean Top Utility Bar + Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="bg-white border-b border-[#EAECF0] px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4 sticky top-0 z-20">
-          <form
-            onSubmit={handleGlobalSearchSubmit}
-            className="relative flex-1 max-w-md"
-          >
-            <Search className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none stroke-[1.5]" />
-            <input
-              type="search"
-              placeholder="Search customers, appointments..."
-              value={globalSearch}
-              onChange={(e) => setGlobalSearch(e.target.value)}
-              className="w-full rounded-full border border-[#EAECF0] bg-[#F9FAFB] pl-10 pr-4 py-1.5 text-[13px] text-[#18181B] placeholder:text-[#9CA3AF] focus:outline-none focus:bg-white focus:border-[#6E56CF]"
-            />
-          </form>
+        <header className="bg-white border-b border-[#EAECF0] px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+              aria-label={
+                sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
+              }
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="hidden lg:inline-flex p-2 rounded-lg text-[#6B7280] hover:text-[#18181B] hover:bg-[#F9FAFB] border border-transparent hover:border-[#EAECF0] transition-colors cursor-pointer shrink-0"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeft className="w-4 h-4" strokeWidth={1.6} />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" strokeWidth={1.6} />
+              )}
+            </button>
+
+            <form
+              onSubmit={handleGlobalSearchSubmit}
+              className="relative flex-1 max-w-md"
+            >
+              <Search className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none stroke-[1.5]" />
+              <input
+                type="search"
+                placeholder="Search customers, appointments..."
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                className="w-full rounded-full border border-[#EAECF0] bg-[#F9FAFB] pl-10 pr-4 py-1.5 text-[13px] text-[#18181B] placeholder:text-[#9CA3AF] focus:outline-none focus:bg-white focus:border-[#6E56CF]"
+              />
+            </form>
+          </div>
 
           <div className="flex items-center gap-2.5">
             <Link
@@ -403,13 +465,6 @@ export default function AdminLayout({
                   {failedCount}
                 </span>
               )}
-            </Link>
-
-            <Link
-              href="/super-admin"
-              className="px-3.5 py-1.5 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] transition-colors"
-            >
-              Super Admin
             </Link>
           </div>
         </header>

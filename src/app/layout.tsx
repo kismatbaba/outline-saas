@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Outline — Multi-Tenant WhatsApp Automation & CRM",
+  title: "Outline — Branding & Marketing Agency",
   description:
-    "Outline platform for multi-tenant customer bookings, status triggers, and WhatsApp drip automation.",
+    "The Outline — Creative branding & marketing agency. We're sharpening the outline and preparing what comes next.",
 };
 
 export default function RootLayout({
