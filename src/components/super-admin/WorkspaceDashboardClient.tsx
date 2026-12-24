@@ -9,12 +9,16 @@ import {
   Check,
   ChevronRight,
   Copy,
+  GitBranch,
+  LayoutGrid,
   PanelLeft,
   PanelLeftClose,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
+  Stethoscope,
+  User,
   Wifi,
   X,
 } from "lucide-react";
@@ -224,6 +228,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [saveStatus, setSaveStatus] = useState<
     "idle" | "saving" | "saved" | "error"
   >("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<CanvasFlow[]>([]);
   const [redoStack, setRedoStack] = useState<CanvasFlow[]>([]);
   const [flowEvents, setFlowEvents] = useState<
@@ -320,6 +325,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       setSelectedFlowId((prev) =>
         list.some((f) => f.id === prev) ? prev : list[0]?.id ?? ""
       );
+    } else {
+      const flErr = (await flRes.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      showToast(flErr.error ?? `Failed to load flows (HTTP ${flRes.status}).`);
     }
     if (wabaRes.ok) {
       const wabaData = (await wabaRes.json()) as {
@@ -542,6 +552,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const persistFlow = useCallback(
     async (flowToSave: CanvasFlow) => {
       setSaveStatus("saving");
+      setSaveError(null);
       try {
         const res = await fetch(
           `/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`,
@@ -561,13 +572,25 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
             }),
           }
         );
-        if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          const errMsg = data.error ?? `Save failed (HTTP ${res.status})`;
           setSaveStatus("error");
+          setSaveError(errMsg);
+          showToast(errMsg);
           return;
         }
         setSaveStatus("saved");
-      } catch {
+        setSaveError(null);
+      } catch (err) {
+        const errMsg =
+          err instanceof Error ? err.message : "Network error while saving flow.";
         setSaveStatus("error");
+        setSaveError(errMsg);
+        showToast(errMsg);
       }
     },
     [slug]
@@ -601,6 +624,45 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     [persistFlow, selectedFlowId]
   );
 
+  const handleCreateStarterFlow = async () => {
+    setCreatingFlow(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_flow",
+            name: "Booking Confirmation Flow",
+            flowType: "custom",
+            triggerEvent: "booking_created",
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        id?: string;
+        flows?: CanvasFlow[];
+        error?: string;
+      };
+      if (res.ok && data.flows) {
+        setWsFlows(data.flows);
+        if (data.id) setSelectedFlowId(data.id);
+        setInspectedNodeId("trigger");
+        showToast("Starter WhatsApp flow created!");
+      } else {
+        showToast(data.error ?? `Failed to create flow (HTTP ${res.status}).`);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Network error while creating flow."
+      );
+    } finally {
+      setCreatingFlow(false);
+    }
+  };
+
   const handleCreateNewFlow = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newFlowName.trim().length < 2) return;
@@ -615,11 +677,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
             action: "create_flow",
             name: newFlowName.trim(),
             flowType: "custom",
-            triggerEvent: "custom",
+            triggerEvent: "booking_created",
           }),
         }
       );
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         id?: string;
         flows?: CanvasFlow[];
@@ -632,8 +694,12 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
         setNewFlowModalOpen(false);
         showToast("New WhatsApp flow created!");
       } else {
-        showToast(data.error ?? "Failed to create flow.");
+        showToast(data.error ?? `Failed to create flow (HTTP ${res.status}).`);
       }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Network error while creating flow."
+      );
     } finally {
       setCreatingFlow(false);
     }
@@ -1562,12 +1628,75 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
           )}
 
           {/* Editable Miro-Style WhatsApp Flows Tab (SUPER_ADMIN) */}
-          {activeTab === "flows" && (
+          {activeTab === "flows" && (() => {
+            const activeFlow =
+              wsFlows.find((f) => f.id === selectedFlowId) ?? wsFlows[0];
+
+            const quickAddStep = (opts: {
+              nodeType: CanvasStep["node_type"];
+              recipientType: CanvasStep["recipient_type"];
+              timingMode?: CanvasStep["timing_mode"];
+            }) => {
+              if (!activeFlow) return;
+              const id = `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+              const idx = activeFlow.steps.length;
+              const newStep: CanvasStep = {
+                id,
+                flow_id: activeFlow.id,
+                step_order: idx + 1,
+                node_type: opts.nodeType,
+                template_name:
+                  opts.nodeType === "MESSAGE"
+                    ? availableTemplates[0]?.name ??
+                      "appointment_confirmation_patient"
+                    : "",
+                delay_value: 0,
+                delay_unit: "minutes",
+                timing_direction: "immediate",
+                timing_mode: opts.timingMode ?? "IMMEDIATE",
+                recipient_type: opts.recipientType,
+                branch_options:
+                  opts.nodeType === "BRANCH" || opts.nodeType === "CHOICE"
+                    ? [
+                        { key: "A", label: "Option A" },
+                        { key: "B", label: "Option B" },
+                      ]
+                    : [],
+                position_x: 120 + (idx + 1) * 300,
+                position_y: 140,
+                enabled: true,
+              };
+              mutateActiveFlow(
+                (f) => ({ ...f, steps: [...f.steps, newStep] }),
+                { immediate: true }
+              );
+              setInspectedNodeId(id);
+            };
+
+            const handleAutoArrange = () => {
+              if (!activeFlow) return;
+              mutateActiveFlow(
+                (f) => ({
+                  ...f,
+                  trigger_x: 100,
+                  trigger_y: 140,
+                  steps: f.steps.map((s, idx) => ({
+                    ...s,
+                    position_x: 100 + ((idx + 1) % 4) * 310,
+                    position_y: 140 + Math.floor((idx + 1) / 4) * 230,
+                  })),
+                }),
+                { immediate: true }
+              );
+              showToast("Auto-arranged flow nodes.");
+            };
+
+            return (
             <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[#EAECF0] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] border border-[#E4DDFF]">
-                    Editing Flow: {workspace?.name ?? slug}
+              <div className="px-4 py-3 border-b border-[#EAECF0] flex flex-wrap items-center justify-between gap-2.5 bg-white">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#F3F0FF] text-[#6E56CF] border border-[#E4DDFF]">
+                    Flows
                   </span>
 
                   <select
@@ -1586,6 +1715,85 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     ))}
                   </select>
 
+                  {activeFlow && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={activeFlow.enabled}
+                      onClick={() =>
+                        mutateActiveFlow(
+                          (f) => ({ ...f, enabled: !f.enabled }),
+                          { immediate: true }
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors cursor-pointer ${
+                        activeFlow.enabled
+                          ? "bg-[#F3F0FF] text-[#6E56CF] border-[#E4DDFF]"
+                          : "bg-[#F9FAFB] text-[#6B7280] border-[#EAECF0]"
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          activeFlow.enabled ? "bg-[#6E56CF]" : "bg-[#9CA3AF]"
+                        }`}
+                      />
+                      {activeFlow.enabled ? "Active" : "Paused"}
+                    </button>
+                  )}
+
+                  {activeFlow && (
+                    <>
+                      <div className="h-4 w-px bg-[#EAECF0] mx-0.5 hidden sm:block" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          quickAddStep({
+                            nodeType: "MESSAGE",
+                            recipientType: "CUSTOMER",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F3F0FF] hover:border-[#E4DDFF] hover:text-[#6E56CF] px-2.5 py-1 text-xs font-medium text-[#18181B] cursor-pointer transition-colors"
+                      >
+                        <User className="w-3 h-3 text-[#6E56CF]" />
+                        + Patient
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          quickAddStep({
+                            nodeType: "MESSAGE",
+                            recipientType: "ALERT",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F3F0FF] hover:border-[#E4DDFF] hover:text-[#6E56CF] px-2.5 py-1 text-xs font-medium text-[#18181B] cursor-pointer transition-colors"
+                      >
+                        <Stethoscope className="w-3 h-3 text-[#6E56CF]" />
+                        + Doctor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          quickAddStep({
+                            nodeType: "BRANCH",
+                            recipientType: "CUSTOMER",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F3F0FF] hover:border-[#E4DDFF] hover:text-[#6E56CF] px-2.5 py-1 text-xs font-medium text-[#18181B] cursor-pointer transition-colors"
+                      >
+                        <GitBranch className="w-3 h-3 text-[#6E56CF]" />
+                        + Branch (A/B)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAutoArrange}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] px-2.5 py-1 text-xs font-medium text-[#6B7280] hover:text-[#18181B] cursor-pointer transition-colors"
+                      >
+                        <LayoutGrid className="w-3 h-3" />
+                        Auto-Arrange
+                      </button>
+                    </>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setNewFlowModalOpen(true)}
@@ -1598,6 +1806,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
 
                 <div className="flex items-center gap-2">
                   <span
+                    title={saveError ?? undefined}
                     className={`text-xs font-medium px-2.5 py-1 rounded-full ${
                       saveStatus === "saving"
                         ? "bg-[#FFFBEB] text-[#B47A2A]"
@@ -1613,26 +1822,29 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       : saveStatus === "saved"
                         ? "Saved"
                         : saveStatus === "error"
-                          ? "Save failed"
+                          ? saveError
+                            ? `Save failed: ${saveError}`
+                            : "Save failed"
                           : "Auto-save ready"}
                   </span>
                 </div>
               </div>
 
-              <div className="relative h-[620px] w-full bg-[#fafafa]">
+              <div className="relative h-[640px] w-full bg-[#fafafa]">
                 {(() => {
-                  const activeFlow =
-                    wsFlows.find((f) => f.id === selectedFlowId) ?? wsFlows[0];
                   if (!activeFlow) {
                     return (
-                      <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-[#9CA3AF]">
+                      <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-[#6B7280]">
                         <p>No flows configured for this workspace yet.</p>
                         <button
                           type="button"
-                          onClick={() => setNewFlowModalOpen(true)}
-                          className="rounded-full bg-[#6E56CF] text-white px-4 py-2 text-xs font-medium cursor-pointer"
+                          disabled={creatingFlow}
+                          onClick={() => void handleCreateStarterFlow()}
+                          className="rounded-full bg-[#6E56CF] hover:bg-[#5B44B8] disabled:opacity-60 text-white px-4 py-2 text-xs font-medium cursor-pointer transition-colors"
                         >
-                          + Create First Flow
+                          {creatingFlow
+                            ? "Creating Starter Flow…"
+                            : "+ Create First Flow"}
                         </button>
                       </div>
                     );
@@ -2334,7 +2546,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                 })()}
               </div>
             </section>
-          )}
+            );
+          })()}
 
           {/* New Flow Modal */}
           {newFlowModalOpen && (

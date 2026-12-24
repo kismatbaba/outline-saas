@@ -53,25 +53,32 @@ function getSql(): SqlTagFn {
     throw new Error("DATABASE_URL is not configured.");
   }
 
-  if (url.includes("localhost") || url.includes("127.0.0.1")) {
-    if (!globalForPool.__localPgPool) {
-      globalForPool.__localPgPool = new Pool({ connectionString: url });
-    }
-    const pool = globalForPool.__localPgPool;
-    return async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      let query = "";
-      for (let i = 0; i < strings.length; i++) {
-        query += strings[i];
-        if (i < values.length) {
-          query += `$${i + 1}`;
-        }
-      }
-      const result = await pool.query(query, values);
-      return result.rows as Record<string, unknown>[];
-    };
+  if (url.includes("neon.tech") || url.includes("neon.")) {
+    return neon(url) as unknown as SqlTagFn;
   }
 
-  return neon(url) as unknown as SqlTagFn;
+  if (!globalForPool.__localPgPool) {
+    const isLocal =
+      url.includes("localhost") ||
+      url.includes("127.0.0.1") ||
+      url.includes("sslmode=disable");
+    globalForPool.__localPgPool = new Pool({
+      connectionString: url,
+      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    });
+  }
+  const pool = globalForPool.__localPgPool;
+  return async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    let query = "";
+    for (let i = 0; i < strings.length; i++) {
+      query += strings[i];
+      if (i < values.length) {
+        query += `$${i + 1}`;
+      }
+    }
+    const result = await pool.query(query, values);
+    return result.rows as Record<string, unknown>[];
+  };
 }
 
 const globalForPg = globalThis as unknown as {
@@ -261,6 +268,7 @@ export async function ensurePgSchema(): Promise<void> {
         )
       `;
       await sql`ALTER TABLE drip_flows DROP CONSTRAINT IF EXISTS drip_flows_trigger_event_key`;
+      await sql`ALTER TABLE drip_flows DROP CONSTRAINT IF EXISTS drip_flows_trigger_event_check`;
       await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
       await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS trigger_config JSONB NOT NULL DEFAULT '{}'::jsonb`;
       await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS trigger_x DOUBLE PRECISION`;
@@ -869,13 +877,23 @@ export async function pgCreateFlow(
   const id = `flow_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
 
+  const triggerEvt = input.triggerEvent ?? "booking_created";
+  const initialTriggerConfig = JSON.stringify({
+    eventKey: triggerEvt,
+    published: false,
+  });
+
   await sql`
     INSERT INTO drip_flows (
-      id, workspace_id, trigger_event, flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
+      id, workspace_id, trigger_event, trigger_config, trigger_x, trigger_y,
+      flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
     ) VALUES (
       ${id},
       ${workspaceId},
-      ${input.triggerEvent ?? "custom"},
+      ${triggerEvt},
+      ${initialTriggerConfig}::jsonb,
+      120,
+      140,
       ${input.flowType ?? "custom"},
       ${input.name.trim()},
       ${input.description?.trim() ?? "Custom automated WhatsApp flow."},
@@ -1088,7 +1106,7 @@ export async function pgSaveFlow(
     }
   }
 
-  return pgGetFlowsWithStats();
+  return pgGetFlowsWithStats(workspaceId);
 }
 
 export async function pgDeleteStep(

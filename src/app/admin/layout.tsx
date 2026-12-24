@@ -138,8 +138,22 @@ export default function AdminLayout({
     };
   }, [isAuthenticated, pathname]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      if (res.ok) {
+        setAuthError("");
+        setAdminAuth(true);
+        return;
+      }
+    } catch {
+      // Fall back to demo credential check below
+    }
     if (
       email.trim().toLowerCase() === "admin@clinic.com" &&
       password === "demo1234"

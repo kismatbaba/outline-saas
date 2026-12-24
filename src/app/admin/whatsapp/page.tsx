@@ -498,6 +498,7 @@ export default function AdminWhatsAppPage() {
   >("idle");
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [lastFailedFlow, setLastFailedFlow] = useState<DripFlowUI | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isDebugging, setIsDebugging] = useState(false);
   const [debugResult, setDebugResult] = useState<DebugTokenResult | null>(null);
@@ -755,49 +756,61 @@ export default function AdminWhatsAppPage() {
 
   /* --- Auto-Save (500ms Debounced) --- */
 
-  const persistFlowNow = useCallback(async (flowToSave: DripFlowUI) => {
-    setSaveStatus("saving");
-    setLastFailedFlow(null);
-    try {
-      const res = await fetch("/api/whatsapp/flows", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          flowId: flowToSave.id,
-          triggerEvent: flowToSave.trigger_event,
-          triggerConfig: flowToSave.trigger_config ?? {},
-          triggerX: flowToSave.trigger_x ?? null,
-          triggerY: flowToSave.trigger_y ?? null,
-          flowEdges: flowToSave.flow_edges ?? [],
-          name: flowToSave.name,
-          enabled: flowToSave.enabled,
-          menuShortcuts: flowToSave.menu_shortcuts ?? [],
-          steps: flowToSave.steps,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !data.ok) {
+  const persistFlowNow = useCallback(
+    async (flowToSave: DripFlowUI) => {
+      setSaveStatus("saving");
+      setLastFailedFlow(null);
+      setSaveError(null);
+      try {
+        const res = await fetch("/api/whatsapp/flows", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            flowId: flowToSave.id,
+            triggerEvent: flowToSave.trigger_event,
+            triggerConfig: flowToSave.trigger_config ?? {},
+            triggerX: flowToSave.trigger_x ?? null,
+            triggerY: flowToSave.trigger_y ?? null,
+            flowEdges: flowToSave.flow_edges ?? [],
+            name: flowToSave.name,
+            enabled: flowToSave.enabled,
+            menuShortcuts: flowToSave.menu_shortcuts ?? [],
+            steps: flowToSave.steps,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          const errMsg = data.error ?? `Save failed (HTTP ${res.status})`;
+          setSaveStatus("error");
+          setSaveError(errMsg);
+          setLastFailedFlow(flowToSave);
+          showToast(errMsg);
+        } else {
+          setSaveStatus("saved");
+          setSaveError(null);
+          setLastSavedAt(
+            new Intl.DateTimeFormat("en-IN", {
+              hour: "numeric",
+              minute: "2-digit",
+              second: "2-digit",
+              hour12: true,
+            }).format(new Date())
+          );
+        }
+      } catch (err) {
+        const errMsg =
+          err instanceof Error ? err.message : "Network error while saving flow.";
         setSaveStatus("error");
+        setSaveError(errMsg);
         setLastFailedFlow(flowToSave);
-      } else {
-        setSaveStatus("saved");
-        setLastSavedAt(
-          new Intl.DateTimeFormat("en-IN", {
-            hour: "numeric",
-            minute: "2-digit",
-            second: "2-digit",
-            hour12: true,
-          }).format(new Date())
-        );
+        showToast(errMsg);
       }
-    } catch {
-      setSaveStatus("error");
-      setLastFailedFlow(flowToSave);
-    }
-  }, []);
+    },
+    [showToast]
+  );
 
   const scheduleAutoSave = useCallback(
     (updatedFlow: DripFlowUI) => {
@@ -877,58 +890,93 @@ export default function AdminWhatsAppPage() {
   const handleCreateCustomFlow = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newFlowName.trim().length < 2) return;
-    const res = await fetch("/api/whatsapp/flows", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "create_flow",
-        name: newFlowName.trim(),
-        flowType: "custom",
-        triggerEvent: "custom",
-      }),
-    });
-    const data = (await res.json()) as { id?: string; flows?: DripFlowUI[] };
-    if (res.ok && Array.isArray(data.flows)) {
-      setFlows(data.flows);
-      if (data.id) setSelectedFlowId(data.id);
-      setNewFlowName("");
-      setNewFlowModalOpen(false);
-      showToast(`Created flow "${newFlowName.trim()}"`);
+    try {
+      const res = await fetch("/api/whatsapp/flows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_flow",
+          name: newFlowName.trim(),
+          flowType: "custom",
+          triggerEvent: "custom",
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        flows?: DripFlowUI[];
+        error?: string;
+      };
+      if (res.ok && Array.isArray(data.flows)) {
+        setFlows(data.flows);
+        if (data.id) setSelectedFlowId(data.id);
+        setNewFlowName("");
+        setNewFlowModalOpen(false);
+        showToast(`Created flow "${newFlowName.trim()}"`);
+      } else {
+        showToast(data.error ?? `Failed to create flow (HTTP ${res.status}).`);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Network error while creating flow."
+      );
     }
   };
 
   const handleDuplicateFlow = async (flow: DripFlowUI) => {
-    const res = await fetch("/api/whatsapp/flows", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "create_flow",
-        name: `${flow.name} (Copy)`,
-        flowType: "custom",
-        triggerEvent: "custom",
-        duplicateFromFlowId: flow.id,
-      }),
-    });
-    const data = (await res.json()) as { id?: string; flows?: DripFlowUI[] };
-    if (res.ok && Array.isArray(data.flows)) {
-      setFlows(data.flows);
-      if (data.id) setSelectedFlowId(data.id);
-      showToast(`Duplicated "${flow.name}"`);
+    try {
+      const res = await fetch("/api/whatsapp/flows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_flow",
+          name: `${flow.name} (Copy)`,
+          flowType: "custom",
+          triggerEvent: "custom",
+          duplicateFromFlowId: flow.id,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        flows?: DripFlowUI[];
+        error?: string;
+      };
+      if (res.ok && Array.isArray(data.flows)) {
+        setFlows(data.flows);
+        if (data.id) setSelectedFlowId(data.id);
+        showToast(`Duplicated "${flow.name}"`);
+      } else {
+        showToast(data.error ?? `Failed to duplicate flow (HTTP ${res.status}).`);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Network error while duplicating flow."
+      );
     }
   };
 
   const handleDeleteCustomFlow = async (flowId: string) => {
-    const res = await fetch(
-      `/api/whatsapp/flows?flowId=${encodeURIComponent(flowId)}`,
-      { method: "DELETE" }
-    );
-    const data = (await res.json()) as { flows?: DripFlowUI[] };
-    if (res.ok && Array.isArray(data.flows)) {
-      setFlows(data.flows);
-      if (selectedFlowId === flowId) {
-        setSelectedFlowId(data.flows[0]?.id ?? "flow_booking_created");
+    try {
+      const res = await fetch(
+        `/api/whatsapp/flows?flowId=${encodeURIComponent(flowId)}`,
+        { method: "DELETE" }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        flows?: DripFlowUI[];
+        error?: string;
+      };
+      if (res.ok && Array.isArray(data.flows)) {
+        setFlows(data.flows);
+        if (selectedFlowId === flowId) {
+          setSelectedFlowId(data.flows[0]?.id ?? "flow_booking_created");
+        }
+        showToast("Deleted custom flow.");
+      } else {
+        showToast(data.error ?? `Failed to delete flow (HTTP ${res.status}).`);
       }
-      showToast("Deleted custom flow.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Network error while deleting flow."
+      );
     }
   };
 
@@ -1668,11 +1716,14 @@ export default function AdminWhatsAppPage() {
           {saveStatus === "error" && lastFailedFlow && (
             <button
               type="button"
+              title={saveError ?? undefined}
               onClick={() => void persistFlowNow(lastFailedFlow)}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded-md cursor-pointer"
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded-md cursor-pointer max-w-[260px] truncate"
             >
-              <AlertTriangle className="w-3 h-3" />
-              <span>Save failed · Retry</span>
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {saveError ? `Save failed: ${saveError} · Retry` : "Save failed · Retry"}
+              </span>
             </button>
           )}
         </div>

@@ -11,6 +11,7 @@ import {
   getServerDb,
 } from "@/lib/server-db";
 import {
+  DEFAULT_WORKSPACE_ID,
   hasPostgres,
   pgAddStep,
   pgCreateFlow,
@@ -20,7 +21,12 @@ import {
   pgInsertAuditLog,
   pgSaveFlow,
 } from "@/lib/pg-db";
-import { getSessionUser, requireSuperAdmin } from "@/lib/saas-auth";
+import { getSessionUser } from "@/lib/saas-auth";
+
+async function resolveWorkspaceId(): Promise<string> {
+  const user = await getSessionUser();
+  return user?.workspace_id || DEFAULT_WORKSPACE_ID;
+}
 
 export interface StepDeliveryStats {
   sent: number;
@@ -87,10 +93,19 @@ function findInMemoryFlow(flowIdOrTrigger: string): DbDripFlow | undefined {
  * GET /api/whatsapp/flows
  */
 export async function GET() {
-  const flows = hasPostgres()
-    ? await pgGetFlowsWithStats()
-    : serializeInMemoryFlows();
-  return NextResponse.json({ flows });
+  try {
+    const workspaceId = await resolveWorkspaceId();
+    const flows = hasPostgres()
+      ? await pgGetFlowsWithStats(workspaceId)
+      : serializeInMemoryFlows();
+    return NextResponse.json({ flows });
+  } catch (err) {
+    console.error("[GET /api/whatsapp/flows] Error:", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to load flows." },
+      { status: 500 }
+    );
+  }
 }
 
 interface PostBody {
@@ -113,9 +128,6 @@ interface PostBody {
  * POST /api/whatsapp/flows — Create/duplicate a custom flow OR add a step
  */
 export async function POST(request: NextRequest) {
-  const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
-
   let body: PostBody;
   try {
     body = (await request.json()) as PostBody;
@@ -123,25 +135,31 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  if (body.action === "create_flow") {
-    const flowName = body.name?.trim() ?? "";
-    if (flowName.length < 2) {
-      return NextResponse.json(
-        { error: "Flow name must be at least 2 characters." },
-        { status: 400 }
-      );
-    }
+  try {
+    const workspaceId = await resolveWorkspaceId();
 
-    if (hasPostgres()) {
-      const result = await pgCreateFlow({
-        name: flowName,
-        flowType: body.flowType ?? "custom",
-        triggerEvent: body.triggerEvent ?? "custom",
-        description: body.description,
-        duplicateFromFlowId: body.duplicateFromFlowId,
-      });
-      return NextResponse.json(result, { status: 201 });
-    }
+    if (body.action === "create_flow") {
+      const flowName = body.name?.trim() ?? "";
+      if (flowName.length < 2) {
+        return NextResponse.json(
+          { error: "Flow name must be at least 2 characters." },
+          { status: 400 }
+        );
+      }
+
+      if (hasPostgres()) {
+        const result = await pgCreateFlow(
+          {
+            name: flowName,
+            flowType: body.flowType ?? "custom",
+            triggerEvent: body.triggerEvent ?? "custom",
+            description: body.description,
+            duplicateFromFlowId: body.duplicateFromFlowId,
+          },
+          workspaceId
+        );
+        return NextResponse.json(result, { status: 201 });
+      }
 
     const db = getServerDb();
     const id = `flow_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -193,9 +211,39 @@ export async function POST(request: NextRequest) {
   const stepId = `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
 
-  if (hasPostgres()) {
-    const flows = await pgAddStep(triggerEvent, {
+    if (hasPostgres()) {
+      const flows = await pgAddStep(
+        triggerEvent,
+        {
+          id: stepId,
+          template_name: templateName,
+          delay_value: Math.max(0, Number(body.delayValue ?? 0)),
+          delay_unit: body.delayUnit ?? "minutes",
+          timing_direction: body.timingDirection ?? "immediate",
+          recipient_type: body.recipientType === "DOCTOR" ? "DOCTOR" : "PATIENT",
+          variable_mappings: body.variableMappings ?? {},
+          enabled: body.enabled ?? true,
+          created_at: now,
+        },
+        workspaceId
+      );
+      return NextResponse.json({ flows }, { status: 201 });
+    }
+
+    const db = getServerDb();
+    const flow = findInMemoryFlow(triggerEvent);
+    if (!flow) {
+      return NextResponse.json({ error: "Flow not found." }, { status: 404 });
+    }
+    const nextOrder =
+      flow.steps.length > 0
+        ? Math.max(...flow.steps.map((s) => s.step_order)) + 1
+        : 1;
+
+    const newStep: DbDripStep = {
       id: stepId,
+      flow_id: flow.id,
+      step_order: nextOrder,
       template_name: templateName,
       delay_value: Math.max(0, Number(body.delayValue ?? 0)),
       delay_unit: body.delayUnit ?? "minutes",
@@ -204,41 +252,22 @@ export async function POST(request: NextRequest) {
       variable_mappings: body.variableMappings ?? {},
       enabled: body.enabled ?? true,
       created_at: now,
-    });
-    return NextResponse.json({ flows }, { status: 201 });
+    };
+
+    flow.steps = [...flow.steps, newStep];
+    db.dripFlows.set(flow.id, flow);
+
+    return NextResponse.json(
+      { step: newStep, flows: serializeInMemoryFlows() },
+      { status: 201 }
+    );
+  } catch (err) {
+    console.error("[POST /api/whatsapp/flows] Error:", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to create flow." },
+      { status: 500 }
+    );
   }
-
-  const db = getServerDb();
-  const flow = findInMemoryFlow(triggerEvent);
-  if (!flow) {
-    return NextResponse.json({ error: "Flow not found." }, { status: 404 });
-  }
-  const nextOrder =
-    flow.steps.length > 0
-      ? Math.max(...flow.steps.map((s) => s.step_order)) + 1
-      : 1;
-
-  const newStep: DbDripStep = {
-    id: stepId,
-    flow_id: flow.id,
-    step_order: nextOrder,
-    template_name: templateName,
-    delay_value: Math.max(0, Number(body.delayValue ?? 0)),
-    delay_unit: body.delayUnit ?? "minutes",
-    timing_direction: body.timingDirection ?? "immediate",
-    recipient_type: body.recipientType === "DOCTOR" ? "DOCTOR" : "PATIENT",
-    variable_mappings: body.variableMappings ?? {},
-    enabled: body.enabled ?? true,
-    created_at: now,
-  };
-
-  flow.steps = [...flow.steps, newStep];
-  db.dripFlows.set(flow.id, flow);
-
-  return NextResponse.json(
-    { step: newStep, flows: serializeInMemoryFlows() },
-    { status: 201 }
-  );
 }
 
 interface UpdateFlowBody {
@@ -258,9 +287,6 @@ interface UpdateFlowBody {
  * PUT /api/whatsapp/flows — Save/reorder steps, rename, toggle, or update shortcuts
  */
 export async function PUT(request: NextRequest) {
-  const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
-
   let body: UpdateFlowBody;
   try {
     body = (await request.json()) as UpdateFlowBody;
@@ -276,39 +302,51 @@ export async function PUT(request: NextRequest) {
     );
   }
 
-  if (hasPostgres()) {
-    const flows = await pgSaveFlow(key, {
-      name: body.name,
-      triggerEvent: body.triggerEvent,
-      triggerConfig: body.triggerConfig,
-      triggerX: body.triggerX,
-      triggerY: body.triggerY,
-      flowEdges: body.flowEdges,
-      enabled: body.enabled,
-      menuShortcuts: body.menuShortcuts,
-      steps: body.steps,
-    });
-    const actor = await getSessionUser();
-    const savedFlow = flows?.find((f) => f.id === key || f.trigger_event === key);
-    await pgInsertAuditLog({
-      actorUserId: actor?.id ?? null,
-      actorName: actor?.name ?? actor?.email ?? "Workspace Admin",
-      actorRole: actor?.role ?? "ADMIN",
-      workspaceId: savedFlow?.workspace_id ?? "ws_demo_clinic",
-      action: "FLOW_UPDATED",
-      entityType: "FLOW",
-      entityId: savedFlow?.id ?? key,
-      summary: `Updated WhatsApp flow "${savedFlow?.name ?? key}" (${savedFlow?.steps.length ?? body.steps?.length ?? 0} nodes)`,
-      metadata: {
-        after: {
-          flowId: savedFlow?.id ?? key,
-          triggerEvent: body.triggerEvent ?? savedFlow?.trigger_event,
-          stepsCount: savedFlow?.steps.length ?? body.steps?.length ?? 0,
+  try {
+    if (hasPostgres()) {
+      const workspaceId = await resolveWorkspaceId();
+      const flows = await pgSaveFlow(
+        key,
+        {
+          name: body.name,
+          triggerEvent: body.triggerEvent,
+          triggerConfig: body.triggerConfig,
+          triggerX: body.triggerX,
+          triggerY: body.triggerY,
+          flowEdges: body.flowEdges,
+          enabled: body.enabled,
+          menuShortcuts: body.menuShortcuts,
+          steps: body.steps,
         },
-      },
-    });
-    return NextResponse.json({ ok: true, flows });
-  }
+        workspaceId
+      );
+      if (!flows) {
+        return NextResponse.json(
+          { error: "Flow not found in this workspace." },
+          { status: 404 }
+        );
+      }
+      const actor = await getSessionUser();
+      const savedFlow = flows.find((f) => f.id === key || f.trigger_event === key);
+      await pgInsertAuditLog({
+        actorUserId: actor?.id ?? null,
+        actorName: actor?.name ?? actor?.email ?? "Workspace Admin",
+        actorRole: actor?.role ?? "ADMIN",
+        workspaceId: savedFlow?.workspace_id ?? workspaceId,
+        action: "FLOW_UPDATED",
+        entityType: "FLOW",
+        entityId: savedFlow?.id ?? key,
+        summary: `Updated WhatsApp flow "${savedFlow?.name ?? key}" (${savedFlow?.steps.length ?? body.steps?.length ?? 0} nodes)`,
+        metadata: {
+          after: {
+            flowId: savedFlow?.id ?? key,
+            triggerEvent: body.triggerEvent ?? savedFlow?.trigger_event,
+            stepsCount: savedFlow?.steps.length ?? body.steps?.length ?? 0,
+          },
+        },
+      });
+      return NextResponse.json({ ok: true, flows });
+    }
 
   const db = getServerDb();
   const flow = findInMemoryFlow(key);
@@ -363,17 +401,21 @@ export async function PUT(request: NextRequest) {
     }));
   }
 
-  db.dripFlows.set(flow.id, flow);
-  return NextResponse.json({ ok: true, flows: serializeInMemoryFlows() });
+    db.dripFlows.set(flow.id, flow);
+    return NextResponse.json({ ok: true, flows: serializeInMemoryFlows() });
+  } catch (err) {
+    console.error("[PUT /api/whatsapp/flows] Error:", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to save flow." },
+      { status: 500 }
+    );
+  }
 }
 
 /**
  * DELETE /api/whatsapp/flows?flowId=...&stepId=... (or ?flowId=... to delete custom flow)
  */
 export async function DELETE(request: NextRequest) {
-  const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
-
   const flowId = request.nextUrl.searchParams.get("flowId");
   const triggerEvent = request.nextUrl.searchParams.get(
     "triggerEvent"
@@ -387,33 +429,43 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  if (flowId && !stepId) {
-    if (hasPostgres()) {
-      const flows = await pgDeleteCustomFlow(flowId);
+  try {
+    const workspaceId = await resolveWorkspaceId();
+
+    if (flowId && !stepId) {
+      if (hasPostgres()) {
+        const flows = await pgDeleteCustomFlow(flowId, workspaceId);
+        return NextResponse.json({ ok: true, flows });
+      }
+      const db = getServerDb();
+      const flow = db.dripFlows.get(flowId);
+      if (flow && !flow.is_core) {
+        db.dripFlows.delete(flowId);
+      }
+      return NextResponse.json({ ok: true, flows: serializeInMemoryFlows() });
+    }
+
+    const targetTrigger = triggerEvent ?? "booking_created";
+    if (hasPostgres() && stepId) {
+      const flows = await pgDeleteStep(targetTrigger, stepId, workspaceId);
       return NextResponse.json({ ok: true, flows });
     }
+
     const db = getServerDb();
-    const flow = db.dripFlows.get(flowId);
-    if (flow && !flow.is_core) {
-      db.dripFlows.delete(flowId);
+    const flow = findInMemoryFlow(flowId || targetTrigger);
+    if (flow && stepId) {
+      flow.steps = flow.steps
+        .filter((s) => s.id !== stepId)
+        .map((s, idx) => ({ ...s, step_order: idx + 1 }));
+      db.dripFlows.set(flow.id, flow);
     }
+
     return NextResponse.json({ ok: true, flows: serializeInMemoryFlows() });
+  } catch (err) {
+    console.error("[DELETE /api/whatsapp/flows] Error:", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to delete flow." },
+      { status: 500 }
+    );
   }
-
-  const targetTrigger = triggerEvent ?? "booking_created";
-  if (hasPostgres() && stepId) {
-    const flows = await pgDeleteStep(targetTrigger, stepId);
-    return NextResponse.json({ ok: true, flows });
-  }
-
-  const db = getServerDb();
-  const flow = findInMemoryFlow(flowId || targetTrigger);
-  if (flow && stepId) {
-    flow.steps = flow.steps
-      .filter((s) => s.id !== stepId)
-      .map((s, idx) => ({ ...s, step_order: idx + 1 }));
-    db.dripFlows.set(flow.id, flow);
-  }
-
-  return NextResponse.json({ ok: true, flows: serializeInMemoryFlows() });
 }
