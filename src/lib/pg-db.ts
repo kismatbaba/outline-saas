@@ -102,9 +102,14 @@ export async function ensurePgSchema(): Promise<void> {
       const [schemaCheck] = await sql`
         SELECT
           to_regclass('public.workspace_hidden_statuses') AS hidden_tbl,
+          to_regclass('public.whatsapp_templates') AS templates_tbl,
           to_regclass('public.drip_flows_ws_idx') AS flows_idx
       `;
-      if (schemaCheck?.hidden_tbl && schemaCheck?.flows_idx) {
+      if (
+        schemaCheck?.hidden_tbl &&
+        schemaCheck?.templates_tbl &&
+        schemaCheck?.flows_idx
+      ) {
         return;
       }
 
@@ -392,6 +397,34 @@ export async function ensurePgSchema(): Promise<void> {
         UPDATE drip_steps
         SET template_name = 'appointment_confirmation_patient'
         WHERE recipient_type = 'PATIENT' AND template_name = 'appointment_alert_doctor'
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS whatsapp_templates (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          meta_template_id TEXT,
+          name TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'UTILITY',
+          language TEXT NOT NULL DEFAULT 'en',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          rejected_reason TEXT,
+          header_text TEXT,
+          body_text TEXT NOT NULL DEFAULT '',
+          footer_text TEXT,
+          buttons JSONB NOT NULL DEFAULT '[]'::jsonb,
+          components JSONB NOT NULL DEFAULT '[]'::jsonb,
+          updated_at TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS wa_templates_ws_name_lang_idx
+        ON whatsapp_templates(workspace_id, name, language)
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS wa_templates_ws_status_idx
+        ON whatsapp_templates(workspace_id, status)
       `;
 
       await sql`
@@ -3022,4 +3055,150 @@ export async function pgUpsertWorkspaceWabaConfig(
   });
 
   return pgGetWorkspaceWabaConfig(slug);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workspace WhatsApp Templates                                               */
+/* -------------------------------------------------------------------------- */
+
+export interface WorkspaceTemplateButton {
+  type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER";
+  text: string;
+  url?: string;
+  phone_number?: string;
+}
+
+export interface WorkspaceTemplateRow {
+  id: string;
+  workspace_id: string;
+  meta_template_id: string | null;
+  name: string;
+  category: "UTILITY" | "MARKETING" | "AUTHENTICATION";
+  language: string;
+  status: "APPROVED" | "PENDING" | "REJECTED" | "PAUSED" | "DISABLED";
+  rejected_reason: string | null;
+  header_text: string | null;
+  body_text: string;
+  footer_text: string | null;
+  buttons: WorkspaceTemplateButton[];
+  components: Record<string, unknown>[];
+  updated_at: string;
+  created_at: string;
+}
+
+export async function pgListWorkspaceTemplates(
+  workspaceId: string
+): Promise<WorkspaceTemplateRow[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, workspace_id, meta_template_id, name, category, language, status,
+           rejected_reason, header_text, body_text, footer_text, buttons, components,
+           updated_at, created_at
+    FROM whatsapp_templates
+    WHERE workspace_id = ${workspaceId}
+    ORDER BY
+      CASE status WHEN 'APPROVED' THEN 1 WHEN 'PENDING' THEN 2 WHEN 'PAUSED' THEN 3 ELSE 4 END,
+      name ASC,
+      language ASC
+  `;
+  return rows.map((r) => ({
+    id: r.id as string,
+    workspace_id: r.workspace_id as string,
+    meta_template_id: (r.meta_template_id as string | null) ?? null,
+    name: r.name as string,
+    category: ((r.category as string) || "UTILITY") as WorkspaceTemplateRow["category"],
+    language: (r.language as string) || "en",
+    status: ((r.status as string) || "PENDING") as WorkspaceTemplateRow["status"],
+    rejected_reason: (r.rejected_reason as string | null) ?? null,
+    header_text: (r.header_text as string | null) ?? null,
+    body_text: (r.body_text as string) ?? "",
+    footer_text: (r.footer_text as string | null) ?? null,
+    buttons: Array.isArray(r.buttons)
+      ? (r.buttons as WorkspaceTemplateButton[])
+      : [],
+    components: Array.isArray(r.components)
+      ? (r.components as Record<string, unknown>[])
+      : [],
+    updated_at: r.updated_at as string,
+    created_at: r.created_at as string,
+  }));
+}
+
+export async function pgUpsertWorkspaceTemplates(
+  workspaceId: string,
+  items: Array<{
+    meta_template_id?: string | null;
+    name: string;
+    category: string;
+    language: string;
+    status: string;
+    rejected_reason?: string | null;
+    header_text?: string | null;
+    body_text: string;
+    footer_text?: string | null;
+    buttons?: WorkspaceTemplateButton[];
+    components?: Record<string, unknown>[];
+  }>
+): Promise<WorkspaceTemplateRow[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const now = new Date().toISOString();
+
+  for (const item of items) {
+    const id = `tpl_${workspaceId}_${item.name}_${item.language}`.replace(
+      /[^a-zA-Z0-9_]/g,
+      "_"
+    );
+    await sql`
+      INSERT INTO whatsapp_templates (
+        id, workspace_id, meta_template_id, name, category, language, status,
+        rejected_reason, header_text, body_text, footer_text, buttons, components,
+        updated_at, created_at
+      ) VALUES (
+        ${id},
+        ${workspaceId},
+        ${item.meta_template_id ?? null},
+        ${item.name},
+        ${item.category || "UTILITY"},
+        ${item.language || "en"},
+        ${item.status || "PENDING"},
+        ${item.rejected_reason ?? null},
+        ${item.header_text ?? null},
+        ${item.body_text ?? ""},
+        ${item.footer_text ?? null},
+        ${JSON.stringify(item.buttons ?? [])}::jsonb,
+        ${JSON.stringify(item.components ?? [])}::jsonb,
+        ${now},
+        ${now}
+      )
+      ON CONFLICT (workspace_id, name, language) DO UPDATE SET
+        meta_template_id = COALESCE(EXCLUDED.meta_template_id, whatsapp_templates.meta_template_id),
+        category = EXCLUDED.category,
+        status = EXCLUDED.status,
+        rejected_reason = EXCLUDED.rejected_reason,
+        header_text = EXCLUDED.header_text,
+        body_text = EXCLUDED.body_text,
+        footer_text = EXCLUDED.footer_text,
+        buttons = EXCLUDED.buttons,
+        components = EXCLUDED.components,
+        updated_at = EXCLUDED.updated_at
+    `;
+  }
+
+  return pgListWorkspaceTemplates(workspaceId);
+}
+
+export async function pgDeleteWorkspaceTemplate(
+  workspaceId: string,
+  idOrName: string
+): Promise<WorkspaceTemplateRow[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  await sql`
+    DELETE FROM whatsapp_templates
+    WHERE workspace_id = ${workspaceId}
+      AND (id = ${idOrName} OR meta_template_id = ${idOrName} OR name = ${idOrName})
+  `;
+  return pgListWorkspaceTemplates(workspaceId);
 }

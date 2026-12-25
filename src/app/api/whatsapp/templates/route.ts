@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerDb } from "@/lib/server-db";
 import {
+  DEFAULT_WORKSPACE_ID,
+  hasPostgres,
+  pgListWorkspaceTemplates,
+} from "@/lib/pg-db";
+import { getSessionUser, requireSuperAdmin } from "@/lib/saas-auth";
+import {
   WaTemplateCategory,
   WaTemplateStatus,
   WhatsAppTemplateItem,
@@ -28,6 +34,32 @@ function getDemoTemplates(): WhatsAppTemplateItem[] {
  * or returns seeded templates when DEMO_MODE=true.
  */
 export async function GET(request: NextRequest) {
+  if (hasPostgres()) {
+    const user = await getSessionUser();
+    const wsId =
+      request.nextUrl.searchParams.get("workspaceId")?.trim() ||
+      user?.workspace_id ||
+      DEFAULT_WORKSPACE_ID;
+    const dbTemplates = await pgListWorkspaceTemplates(wsId);
+    if (dbTemplates.length > 0) {
+      return NextResponse.json({
+        mode: "postgres",
+        templates: dbTemplates.map((t) => ({
+          id: t.meta_template_id ?? t.id,
+          name: t.name,
+          status: t.status,
+          category: t.category,
+          language: t.language,
+          header: t.header_text ?? undefined,
+          body: t.body_text,
+          footer: t.footer_text ?? undefined,
+          buttons: t.buttons,
+          rejected_reason: t.rejected_reason ?? undefined,
+        })),
+      });
+    }
+  }
+
   const db = getServerDb();
   const queryWabaId = request.nextUrl.searchParams.get("wabaId")?.trim();
   const config = getWhatsAppEnvConfig({
@@ -138,6 +170,9 @@ interface CreateTemplateBody {
  * or adds it as PENDING when DEMO_MODE=true.
  */
 export async function POST(request: NextRequest) {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+
   let payload: CreateTemplateBody;
   try {
     payload = (await request.json()) as CreateTemplateBody;

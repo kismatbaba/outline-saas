@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Building2,
   CalendarDays,
+  FileText,
   GitBranch,
   History,
   LayoutGrid,
@@ -21,6 +22,7 @@ export type Level2NavTab =
   | "appointments"
   | "statuses"
   | "flows"
+  | "templates"
   | "audit"
   | "settings";
 
@@ -81,6 +83,7 @@ export function SuperAdminSidebar({
     { id: "appointments", label: "Appointments", icon: CalendarDays },
     { id: "statuses", label: "Statuses", icon: Tag },
     { id: "flows", label: "WhatsApp Flows", icon: GitBranch },
+    { id: "templates", label: "Templates", icon: FileText },
     { id: "audit", label: "Audit Logs", icon: History },
     { id: "settings", label: "Settings", icon: Settings },
   ];

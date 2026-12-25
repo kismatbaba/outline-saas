@@ -181,12 +181,34 @@ function getInitials(name: string): string {
   return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
 }
 
+interface WorkspaceTemplateButton {
+  type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER";
+  text: string;
+  url?: string;
+  phone_number?: string;
+}
+
+interface WorkspaceTemplateItem {
+  id: string;
+  meta_template_id: string | null;
+  name: string;
+  category: "UTILITY" | "MARKETING" | "AUTHENTICATION";
+  language: string;
+  status: "APPROVED" | "PENDING" | "REJECTED" | "PAUSED" | "DISABLED";
+  rejected_reason: string | null;
+  header_text: string | null;
+  body_text: string;
+  footer_text: string | null;
+  buttons: WorkspaceTemplateButton[];
+}
+
 interface WorkspaceClientCacheEntry {
   workspace: WorkspaceItem;
   statuses: StatusItem[];
   appointments: SuperAdminAppointment[];
   auditLogs: AuditLogItem[];
   wsFlows: CanvasFlow[];
+  wsTemplates: WorkspaceTemplateItem[];
   flowEvents: Array<{ key: string; label: string; description?: string }>;
   availableTemplates: Array<{ name: string; status?: string }>;
   wabaId: string;
@@ -228,6 +250,25 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [wsFlows, setWsFlows] = useState<CanvasFlow[]>(
     cached?.wsFlows ?? []
   );
+  const [wsTemplates, setWsTemplates] = useState<WorkspaceTemplateItem[]>(
+    cached?.wsTemplates ?? []
+  );
+  const [syncingWorkspaceTemplates, setSyncingWorkspaceTemplates] =
+    useState(false);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [editingMetaTemplateId, setEditingMetaTemplateId] = useState<
+    string | null
+  >(null);
+  const [tplName, setTplName] = useState("");
+  const [tplCategory, setTplCategory] = useState<
+    "UTILITY" | "MARKETING" | "AUTHENTICATION"
+  >("UTILITY");
+  const [tplLanguage, setTplLanguage] = useState("en");
+  const [tplHeader, setTplHeader] = useState("");
+  const [tplBody, setTplBody] = useState("");
+  const [tplFooter, setTplFooter] = useState("");
+  const [tplButtons, setTplButtons] = useState<WorkspaceTemplateButton[]>([]);
+  const [submittingTemplate, setSubmittingTemplate] = useState(false);
   const [selectedFlowId, setSelectedFlowId] = useState<string>(
     cached?.wsFlows[0]?.id ?? ""
   );
@@ -309,7 +350,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       dateRangeLabel === "7d" ? "7" : dateRangeLabel === "90d" ? "90" : "30";
 
     // Kick off slug-scoped and global fetches immediately in parallel (no waterfall)
-    const [ovRes, flRes, wabaRes, tplRes] = await Promise.all([
+    const [ovRes, flRes, wabaRes, tplRes, wsTplRes] = await Promise.all([
       fetch("/api/super-admin/overview", { cache: "no-store" }),
       fetch(`/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`, {
         cache: "no-store",
@@ -318,6 +359,9 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
         cache: "no-store",
       }),
       fetch(`/api/whatsapp/templates`, { cache: "no-store" }),
+      fetch(`/api/super-admin/workspaces/${encodeURIComponent(slug)}/templates`, {
+        cache: "no-store",
+      }),
     ]);
 
     if (!ovRes.ok) {
@@ -366,6 +410,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     let nextAppointments: SuperAdminAppointment[] = [];
     let nextAuditLogs: AuditLogItem[] = [];
     let nextFlows: CanvasFlow[] = [];
+    let nextWsTemplates: WorkspaceTemplateItem[] = [];
     let nextEvents: Array<{ key: string; label: string; description?: string }> = [];
     let nextTemplates: Array<{ name: string; status?: string }> = [];
     let nextWaba = {
@@ -446,6 +491,13 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       nextTemplates = tplData.templates ?? [];
       setAvailableTemplates(nextTemplates);
     }
+    if (wsTplRes.ok) {
+      const wsTplData = (await wsTplRes.json()) as {
+        templates?: WorkspaceTemplateItem[];
+      };
+      nextWsTemplates = wsTplData.templates ?? [];
+      setWsTemplates(nextWsTemplates);
+    }
 
     workspaceClientCache.set(slug, {
       workspace: matched,
@@ -453,6 +505,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       appointments: nextAppointments,
       auditLogs: nextAuditLogs,
       wsFlows: nextFlows,
+      wsTemplates: nextWsTemplates,
       flowEvents: nextEvents,
       availableTemplates: nextTemplates,
       ...nextWaba,
@@ -743,6 +796,131 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     },
     [persistFlow, selectedFlowId]
   );
+
+  const handleSyncWorkspaceTemplates = async () => {
+    setSyncingWorkspaceTemplates(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/templates`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sync" }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        count?: number;
+        templates?: WorkspaceTemplateItem[];
+        error?: string;
+      };
+      if (res.ok && data.templates) {
+        setWsTemplates(data.templates);
+        showToast(`Synced ${data.count ?? data.templates.length} template(s) from Meta.`);
+      } else {
+        showToast(data.error ?? "Failed to sync templates from Meta.");
+      }
+    } finally {
+      setSyncingWorkspaceTemplates(false);
+    }
+  };
+
+  const openCreateTemplateModal = () => {
+    setEditingMetaTemplateId(null);
+    setTplName("");
+    setTplCategory("UTILITY");
+    setTplLanguage("en");
+    setTplHeader("");
+    setTplBody("");
+    setTplFooter("");
+    setTplButtons([]);
+    setTemplateModalOpen(true);
+  };
+
+  const openEditTemplateModal = (tpl: WorkspaceTemplateItem) => {
+    setEditingMetaTemplateId(tpl.meta_template_id);
+    setTplName(tpl.name);
+    setTplCategory(tpl.category);
+    setTplLanguage(tpl.language);
+    setTplHeader(tpl.header_text ?? "");
+    setTplBody(tpl.body_text ?? "");
+    setTplFooter(tpl.footer_text ?? "");
+    setTplButtons(tpl.buttons ?? []);
+    setTemplateModalOpen(true);
+  };
+
+  const handleSubmitWorkspaceTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmittingTemplate(true);
+    try {
+      const isEdit = Boolean(editingMetaTemplateId);
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/templates`,
+        {
+          method: isEdit ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: isEdit ? undefined : "create",
+            meta_template_id: editingMetaTemplateId,
+            name: tplName.trim(),
+            category: tplCategory,
+            language: tplLanguage.trim() || "en",
+            header: tplHeader.trim() || undefined,
+            body: tplBody.trim(),
+            footer: tplFooter.trim() || undefined,
+            buttons: tplButtons.filter((b) => b.text.trim()),
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        templates?: WorkspaceTemplateItem[];
+        error?: string;
+      };
+      if (res.ok && data.templates) {
+        setWsTemplates(data.templates);
+        setTemplateModalOpen(false);
+        showToast(
+          isEdit
+            ? `Updated template "${tplName.trim()}" on Meta.`
+            : `Submitted "${tplName.trim()}" to Meta for approval!`
+        );
+      } else {
+        showToast(data.error ?? "Failed to submit template to Meta.");
+      }
+    } finally {
+      setSubmittingTemplate(false);
+    }
+  };
+
+  const handleDeleteWorkspaceTemplate = async (tpl: WorkspaceTemplateItem) => {
+    if (
+      !window.confirm(
+        `Delete template "${tpl.name}" (${tpl.language}) from Meta and this workspace?`
+      )
+    ) {
+      return;
+    }
+    const qs = new URLSearchParams({
+      id: tpl.id,
+      name: tpl.name,
+    }).toString();
+    const res = await fetch(
+      `/api/super-admin/workspaces/${encodeURIComponent(slug)}/templates?${qs}`,
+      { method: "DELETE" }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      templates?: WorkspaceTemplateItem[];
+      error?: string;
+    };
+    if (res.ok && data.templates) {
+      setWsTemplates(data.templates);
+      showToast(`Deleted template "${tpl.name}".`);
+    } else {
+      showToast(data.error ?? "Failed to delete template.");
+    }
+  };
 
   const handleCreateStarterFlow = async () => {
     setCreatingFlow(true);
@@ -1952,16 +2130,15 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     setInspectedNodeId(id);
                   };
 
-                  const allTemplateNames = Array.from(
-                    new Set([
-                      ...availableTemplates.map((t) => t.name),
-                      ...syncedTemplates.map((t) => t.name),
-                      "appointment_confirmation_patient",
-                      "appointment_alert_doctor",
-                      "appointment_reminder_24h",
-                      "consultation_followup_reengage",
-                    ])
-                  ).filter(Boolean);
+                  const allTemplateNames =
+                    wsTemplates.length > 0
+                      ? wsTemplates.map((t) => t.name)
+                      : Array.from(
+                          new Set([
+                            ...availableTemplates.map((t) => t.name),
+                            ...syncedTemplates.map((t) => t.name),
+                          ])
+                        ).filter(Boolean);
 
                   const baseFlowEvents = flowEvents.filter(
                     (e) => !e.key.startsWith("status:")
@@ -2431,12 +2608,34 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                   className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs font-mono text-[#18181B]"
                                 >
                                   <option value="">Select template…</option>
-                                  {allTemplateNames.map((name) => (
-                                    <option key={name} value={name}>
-                                      {name}
-                                    </option>
-                                  ))}
+                                  {wsTemplates.length > 0
+                                    ? wsTemplates.map((tpl) => {
+                                        const isApproved =
+                                          tpl.status === "APPROVED";
+                                        return (
+                                          <option
+                                            key={`${tpl.id}_${tpl.language}`}
+                                            value={tpl.name}
+                                            disabled={!isApproved}
+                                          >
+                                            {isApproved
+                                              ? `✓ ${tpl.name} (${tpl.language})`
+                                              : `[${tpl.status}] ${tpl.name} (${tpl.language})`}
+                                          </option>
+                                        );
+                                      })
+                                    : allTemplateNames.map((name) => (
+                                        <option key={name} value={name}>
+                                          {name}
+                                        </option>
+                                      ))}
                                 </select>
+                                {wsTemplates.length === 0 && (
+                                  <p className="mt-1 text-[11px] text-[#9CA3AF]">
+                                    Sync templates in the Templates tab to load
+                                    Meta-approved templates.
+                                  </p>
+                                )}
                               </div>
 
                               <div>
@@ -2707,6 +2906,410 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
                     >
                       {creatingFlow ? "Creating…" : "Create Flow"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Templates Management Tab */}
+          {activeTab === "templates" && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#EAECF0] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[15px] font-medium text-[#18181B]">
+                      WhatsApp Message Templates
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] tabular-nums">
+                      {wsTemplates.length}
+                    </span>
+                    {user?.role !== "SUPER_ADMIN" && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#F9FAFB] text-[#6B7280] border border-[#EAECF0]">
+                        Read-Only
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[#6B7280] mt-0.5">
+                    Synced from {workspace?.name ?? slug}&apos;s Meta WABA. Only{" "}
+                    <span className="font-medium text-emerald-700">
+                      APPROVED
+                    </span>{" "}
+                    templates can fire in live Drip Builder flows.
+                  </p>
+                </div>
+
+                {user?.role === "SUPER_ADMIN" && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={syncingWorkspaceTemplates}
+                      onClick={() => void handleSyncWorkspaceTemplates()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] px-3.5 py-2 text-xs font-medium text-[#18181B] cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-[#6E56CF] ${
+                          syncingWorkspaceTemplates ? "animate-spin" : ""
+                        }`}
+                      />
+                      {syncingWorkspaceTemplates
+                        ? "Syncing…"
+                        : "Sync Status from Meta"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openCreateTemplateModal}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white px-4 py-2 text-xs font-medium cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Create Template
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {wsTemplates.length === 0 ? (
+                <div className="p-12 text-center space-y-3">
+                  <p className="text-sm font-medium text-[#18181B]">
+                    No WhatsApp templates synced yet
+                  </p>
+                  <p className="text-xs text-[#6B7280] max-w-md mx-auto">
+                    Click &ldquo;Sync Status from Meta&rdquo; to pull existing
+                    templates from this workspace&apos;s WABA ID, or create a
+                    new template and submit it for Meta approval.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-6">
+                  {wsTemplates.map((tpl) => {
+                    const statusBadge =
+                      tpl.status === "APPROVED"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : tpl.status === "PENDING"
+                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                          : tpl.status === "REJECTED"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-slate-100 text-slate-600 border-slate-200";
+
+                    const bodyParts = (tpl.body_text || "").split(
+                      /(\{\{\d+\}\})/g
+                    );
+
+                    return (
+                      <div
+                        key={`${tpl.id}_${tpl.language}`}
+                        className="rounded-xl border border-[#EAECF0] p-4 flex flex-col justify-between gap-3 bg-white hover:border-[#D0D5DD] transition-colors"
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-mono font-semibold text-[#18181B] truncate">
+                                {tpl.name}
+                              </p>
+                              <div className="flex items-center gap-1.5 mt-1">
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F3F0FF] text-[#6E56CF]">
+                                  {tpl.category}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F9FAFB] text-[#6B7280] border border-[#EAECF0]">
+                                  {tpl.language}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${statusBadge}`}
+                            >
+                              {tpl.status}
+                            </span>
+                          </div>
+
+                          {tpl.header_text && (
+                            <p className="text-[11px] font-semibold text-[#18181B]">
+                              {tpl.header_text}
+                            </p>
+                          )}
+
+                          <p className="text-xs text-[#4B5563] leading-relaxed bg-[#F9FAFB] rounded-lg p-3 border border-[#F2F4F7] whitespace-pre-wrap">
+                            {bodyParts.map((part, idx) =>
+                              /^\{\{\d+\}\}$/.test(part) ? (
+                                <span
+                                  key={idx}
+                                  className="inline-block px-1 py-0.2 rounded bg-[#EDE9FE] text-[#6E56CF] font-mono text-[11px] font-semibold mx-0.5"
+                                >
+                                  {part}
+                                </span>
+                              ) : (
+                                <React.Fragment key={idx}>
+                                  {part}
+                                </React.Fragment>
+                              )
+                            )}
+                          </p>
+
+                          {tpl.footer_text && (
+                            <p className="text-[11px] text-[#9CA3AF]">
+                              {tpl.footer_text}
+                            </p>
+                          )}
+
+                          {tpl.buttons && tpl.buttons.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {tpl.buttons.map((btn, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#F5F3FF] text-[#6E56CF] border border-[#E4DDFF]"
+                                >
+                                  {btn.type === "QUICK_REPLY"
+                                    ? "Quick Reply: "
+                                    : `${btn.type}: `}
+                                  {btn.text}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {tpl.status === "REJECTED" && tpl.rejected_reason && (
+                            <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                              Rejection reason: {tpl.rejected_reason}
+                            </p>
+                          )}
+                        </div>
+
+                        {user?.role === "SUPER_ADMIN" && (
+                          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#F2F4F7]">
+                            <button
+                              type="button"
+                              onClick={() => openEditTemplateModal(tpl)}
+                              className="text-xs font-medium text-[#6E56CF] hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleDeleteWorkspaceTemplate(tpl)
+                              }
+                              className="text-xs font-medium text-[#D96A6A] hover:underline cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Create / Edit Template Modal */}
+          {templateModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
+              <div className="w-full max-w-lg rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+                  <h3 className="text-[15px] font-medium text-[#18181B]">
+                    {editingMetaTemplateId
+                      ? `Edit Template: ${tplName}`
+                      : "+ Create & Submit Meta Template"}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setTemplateModalOpen(false)}
+                    className="p-1 text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={handleSubmitWorkspaceTemplate}
+                  className="p-5 space-y-3.5 text-xs max-h-[80vh] overflow-y-auto"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-1">
+                      <label className="block font-medium text-[#6B7280] mb-1">
+                        Template Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        disabled={Boolean(editingMetaTemplateId)}
+                        placeholder="e.g. followup_check"
+                        value={tplName}
+                        onChange={(e) => setTplName(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 font-mono text-xs disabled:bg-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#6B7280] mb-1">
+                        Category
+                      </label>
+                      <select
+                        value={tplCategory}
+                        onChange={(e) =>
+                          setTplCategory(
+                            e.target.value as
+                              | "UTILITY"
+                              | "MARKETING"
+                              | "AUTHENTICATION"
+                          )
+                        }
+                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs"
+                      >
+                        <option value="UTILITY">UTILITY</option>
+                        <option value="MARKETING">MARKETING</option>
+                        <option value="AUTHENTICATION">AUTHENTICATION</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#6B7280] mb-1">
+                        Language
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        disabled={Boolean(editingMetaTemplateId)}
+                        placeholder="en"
+                        value={tplLanguage}
+                        onChange={(e) => setTplLanguage(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs disabled:bg-[#F9FAFB]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-[#6B7280] mb-1">
+                      Header (Optional plain text)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Appointment Reminder"
+                      value={tplHeader}
+                      onChange={(e) => setTplHeader(e.target.value)}
+                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-[#6B7280] mb-1">
+                      Body (use {"{{1}}"}, {"{{2}}"} for variables)
+                    </label>
+                    <textarea
+                      required
+                      rows={4}
+                      placeholder="Hi {{1}}, your appointment at {{2}} is confirmed."
+                      value={tplBody}
+                      onChange={(e) => setTplBody(e.target.value)}
+                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-[#6B7280] mb-1">
+                      Footer (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Reply STOP to opt out"
+                      value={tplFooter}
+                      onChange={(e) => setTplFooter(e.target.value)}
+                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#6B7280]">
+                        Interactive Buttons (Optional)
+                      </span>
+                      {tplButtons.length < 3 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTplButtons((prev) => [
+                              ...prev,
+                              {
+                                type: "QUICK_REPLY",
+                                text: `Option ${String.fromCharCode(65 + prev.length)}`,
+                              },
+                            ])
+                          }
+                          className="text-[11px] font-medium text-[#6E56CF] cursor-pointer"
+                        >
+                          + Add Quick Reply
+                        </button>
+                      )}
+                    </div>
+                    {tplButtons.map((btn, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <select
+                          value={btn.type}
+                          onChange={(e) =>
+                            setTplButtons((prev) =>
+                              prev.map((b, i) =>
+                                i === idx
+                                  ? {
+                                      ...b,
+                                      type: e.target
+                                        .value as WorkspaceTemplateButton["type"],
+                                    }
+                                  : b
+                              )
+                            )
+                          }
+                          className="rounded-lg border border-[#EAECF0] bg-white px-2 py-1.5 text-xs"
+                        >
+                          <option value="QUICK_REPLY">Quick Reply</option>
+                          <option value="URL">CTA URL</option>
+                          <option value="PHONE_NUMBER">Call</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={btn.text}
+                          onChange={(e) =>
+                            setTplButtons((prev) =>
+                              prev.map((b, i) =>
+                                i === idx ? { ...b, text: e.target.value } : b
+                              )
+                            )
+                          }
+                          placeholder="Button label"
+                          className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTplButtons((prev) =>
+                              prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          className="text-[#9CA3AF] hover:text-[#D96A6A] px-1 cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateModalOpen(false)}
+                      className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingTemplate}
+                      className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                    >
+                      {submittingTemplate
+                        ? "Submitting to Meta…"
+                        : editingMetaTemplateId
+                          ? "Save & Resubmit to Meta"
+                          : "Submit to Meta for Approval"}
                     </button>
                   </div>
                 </form>

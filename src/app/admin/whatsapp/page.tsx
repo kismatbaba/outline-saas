@@ -504,6 +504,7 @@ export default function AdminWhatsAppPage() {
   const [debugResult, setDebugResult] = useState<DebugTokenResult | null>(null);
   const [actionQueueId, setActionQueueId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [userRole, setUserRole] = useState<string>("ADMIN");
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [metaError, setMetaError] = useState<MetaErrorBanner | null>(null);
@@ -612,6 +613,17 @@ export default function AdminWhatsAppPage() {
         const settingsRes = await fetch("/api/whatsapp/settings", {
           cache: "no-store",
         });
+        const meRes = await fetch("/api/auth/me", { cache: "no-store" }).catch(
+          () => null
+        );
+        if (meRes && meRes.ok) {
+          const meData = (await meRes.json()) as {
+            user?: { role?: string } | null;
+          };
+          if (active && meData.user?.role) {
+            setUserRole(meData.user.role);
+          }
+        }
         const settingsData =
           (await settingsRes.json()) as ServerSettingsResponse;
         if (active) {
@@ -2949,14 +2961,20 @@ export default function AdminWhatsAppPage() {
               <span>Sync from Meta</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setCreateModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-[#0049C2] hover:bg-[#003B9E] shadow-sm shadow-blue-900/15 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Create Template</span>
-            </button>
+            {userRole === "SUPER_ADMIN" ? (
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-[#0049C2] hover:bg-[#003B9E] shadow-sm shadow-blue-900/15 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create Template</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                Read-Only · Managed by Super Admin
+              </span>
+            )}
           </div>
 
           {templates.length === 0 ? (
