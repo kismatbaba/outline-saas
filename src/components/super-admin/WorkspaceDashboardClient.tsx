@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { Inter } from "next/font/google";
 import {
   Activity,
@@ -27,25 +28,48 @@ import {
   type Level2NavTab,
 } from "@/components/super-admin/SuperAdminSidebar";
 import {
-  CartesianGrid,
-  Cell,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
-  FlowCanvas,
   computeAutoLayoutPositions,
   type CanvasBranchOption,
   type CanvasEdgeConfig,
   type CanvasFlow,
   type CanvasStep,
 } from "@/components/admin/FlowCanvas";
+
+const FlowCanvas = dynamic(
+  () => import("@/components/admin/FlowCanvas").then((m) => m.FlowCanvas),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-full flex items-center justify-center text-xs text-[#6B7280]">
+        Loading WhatsApp Drip Builder…
+      </div>
+    ),
+  }
+);
+
+const KpiSparkline = dynamic(
+  () =>
+    import("@/components/super-admin/WorkspaceOverviewCharts").then(
+      (m) => m.KpiSparkline
+    ),
+  { ssr: false }
+);
+
+const StatusBreakdownChart = dynamic(
+  () =>
+    import("@/components/super-admin/WorkspaceOverviewCharts").then(
+      (m) => m.StatusBreakdownChart
+    ),
+  { ssr: false }
+);
+
+const PerformanceLineChart = dynamic(
+  () =>
+    import("@/components/super-admin/WorkspaceOverviewCharts").then(
+      (m) => m.PerformanceLineChart
+    ),
+  { ssr: false }
+);
 
 const inter = Inter({
   subsets: ["latin"],
@@ -157,7 +181,27 @@ function getInitials(name: string): string {
   return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
 }
 
+interface WorkspaceClientCacheEntry {
+  workspace: WorkspaceItem;
+  statuses: StatusItem[];
+  appointments: SuperAdminAppointment[];
+  auditLogs: AuditLogItem[];
+  wsFlows: CanvasFlow[];
+  flowEvents: Array<{ key: string; label: string; description?: string }>;
+  availableTemplates: Array<{ name: string; status?: string }>;
+  wabaId: string;
+  phoneNumberId: string;
+  hasAccessToken: boolean;
+  maskedAccessToken: string;
+  verifyToken: string;
+  displayPhone: string;
+  updatedAt: number;
+}
+
+const workspaceClientCache = new Map<string, WorkspaceClientCacheEntry>();
+
 export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
+  const cached = workspaceClientCache.get(slug);
   const [user, setUser] = useState<SuperAdminUser | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [loginEmail, setLoginEmail] = useState("superadmin@saas.local");
@@ -168,13 +212,25 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [activeTab, setActiveTab] = useState<Level2NavTab>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  const [workspace, setWorkspace] = useState<WorkspaceItem | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceItem | null>(
+    cached?.workspace ?? null
+  );
   const [workspaceNotFound, setWorkspaceNotFound] = useState(false);
-  const [statuses, setStatuses] = useState<StatusItem[]>([]);
-  const [appointments, setAppointments] = useState<SuperAdminAppointment[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
-  const [wsFlows, setWsFlows] = useState<CanvasFlow[]>([]);
-  const [selectedFlowId, setSelectedFlowId] = useState<string>("");
+  const [statuses, setStatuses] = useState<StatusItem[]>(
+    cached?.statuses ?? []
+  );
+  const [appointments, setAppointments] = useState<SuperAdminAppointment[]>(
+    cached?.appointments ?? []
+  );
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(
+    cached?.auditLogs ?? []
+  );
+  const [wsFlows, setWsFlows] = useState<CanvasFlow[]>(
+    cached?.wsFlows ?? []
+  );
+  const [selectedFlowId, setSelectedFlowId] = useState<string>(
+    cached?.wsFlows[0]?.id ?? ""
+  );
   const [inspectedNodeId, setInspectedNodeId] = useState<string | null>(null);
   const [selectedAuditLog, setSelectedAuditLog] =
     useState<AuditLogItem | null>(null);
@@ -183,7 +239,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [statusFilter, setStatusFilter] = useState("all");
   const [dateRangeLabel, setDateRangeLabel] = useState("30d");
   const [searchQuery, setSearchQuery] = useState("");
-  const [loadingData, setLoadingData] = useState(true);
+  const [loadingData, setLoadingData] = useState(!cached);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Status update modal
@@ -249,9 +305,21 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   };
 
   const fetchAllData = useCallback(async () => {
-    const ovRes = await fetch("/api/super-admin/overview", {
-      cache: "no-store",
-    });
+    const daysNum =
+      dateRangeLabel === "7d" ? "7" : dateRangeLabel === "90d" ? "90" : "30";
+
+    // Kick off slug-scoped and global fetches immediately in parallel (no waterfall)
+    const [ovRes, flRes, wabaRes, tplRes] = await Promise.all([
+      fetch("/api/super-admin/overview", { cache: "no-store" }),
+      fetch(`/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`, {
+        cache: "no-store",
+      }),
+      fetch(`/api/super-admin/workspaces/${encodeURIComponent(slug)}/waba`, {
+        cache: "no-store",
+      }),
+      fetch(`/api/whatsapp/templates`, { cache: "no-store" }),
+    ]);
+
     if (!ovRes.ok) {
       setLoadingData(false);
       return;
@@ -274,8 +342,6 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       q: searchQuery,
     }).toString();
 
-    const daysNum =
-      dateRangeLabel === "7d" ? "7" : dateRangeLabel === "90d" ? "90" : "30";
     const auditQs = new URLSearchParams({
       workspaceId: matched.id,
       action: actionFilter,
@@ -283,48 +349,57 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       q: searchQuery,
     }).toString();
 
-    const [stRes, apRes, audRes, flRes, wabaRes, evRes, tplRes] =
-      await Promise.all([
-        fetch(
-          `/api/super-admin/statuses?workspaceId=${encodeURIComponent(matched.id)}`,
-          { cache: "no-store" }
-        ),
-        fetch(`/api/super-admin/appointments?${qs}`, { cache: "no-store" }),
-        fetch(`/api/super-admin/audit-logs?${auditQs}`, { cache: "no-store" }),
-        fetch(
-          `/api/super-admin/workspaces/${encodeURIComponent(slug)}/flows`,
-          { cache: "no-store" }
-        ),
-        fetch(`/api/super-admin/workspaces/${encodeURIComponent(slug)}/waba`, {
-          cache: "no-store",
-        }),
-        fetch(
-          `/api/whatsapp/events?workspaceId=${encodeURIComponent(matched.id)}`,
-          { cache: "no-store" }
-        ),
-        fetch(`/api/whatsapp/templates`, { cache: "no-store" }),
-      ]);
+    const [stRes, apRes, audRes, evRes] = await Promise.all([
+      fetch(
+        `/api/super-admin/statuses?workspaceId=${encodeURIComponent(matched.id)}`,
+        { cache: "no-store" }
+      ),
+      fetch(`/api/super-admin/appointments?${qs}`, { cache: "no-store" }),
+      fetch(`/api/super-admin/audit-logs?${auditQs}`, { cache: "no-store" }),
+      fetch(
+        `/api/whatsapp/events?workspaceId=${encodeURIComponent(matched.id)}`,
+        { cache: "no-store" }
+      ),
+    ]);
+
+    let nextStatuses: StatusItem[] = [];
+    let nextAppointments: SuperAdminAppointment[] = [];
+    let nextAuditLogs: AuditLogItem[] = [];
+    let nextFlows: CanvasFlow[] = [];
+    let nextEvents: Array<{ key: string; label: string; description?: string }> = [];
+    let nextTemplates: Array<{ name: string; status?: string }> = [];
+    let nextWaba = {
+      wabaId: "",
+      phoneNumberId: "",
+      hasAccessToken: false,
+      maskedAccessToken: "",
+      verifyToken: "",
+      displayPhone: "",
+    };
 
     if (stRes.ok) {
       const stData = (await stRes.json()) as { statuses?: StatusItem[] };
-      setStatuses(stData.statuses ?? []);
+      nextStatuses = stData.statuses ?? [];
+      setStatuses(nextStatuses);
     }
     if (apRes.ok) {
       const apData = (await apRes.json()) as {
         appointments?: SuperAdminAppointment[];
       };
-      setAppointments(apData.appointments ?? []);
+      nextAppointments = apData.appointments ?? [];
+      setAppointments(nextAppointments);
     }
     if (audRes.ok) {
       const audData = (await audRes.json()) as { logs?: AuditLogItem[] };
-      setAuditLogs(audData.logs ?? []);
+      nextAuditLogs = audData.logs ?? [];
+      setAuditLogs(nextAuditLogs);
     }
     if (flRes.ok) {
       const flData = (await flRes.json()) as { flows?: CanvasFlow[] };
-      const list = flData.flows ?? [];
-      setWsFlows(list);
+      nextFlows = flData.flows ?? [];
+      setWsFlows(nextFlows);
       setSelectedFlowId((prev) =>
-        list.some((f) => f.id === prev) ? prev : list[0]?.id ?? ""
+        nextFlows.some((f) => f.id === prev) ? prev : nextFlows[0]?.id ?? ""
       );
     } else {
       const flErr = (await flRes.json().catch(() => ({}))) as {
@@ -341,26 +416,48 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
         verify_token?: string;
         display_phone?: string;
       };
-      setWabaId(wabaData.waba_id ?? "");
-      setPhoneNumberId(wabaData.phone_number_id ?? "");
-      setHasAccessToken(Boolean(wabaData.has_access_token));
-      setMaskedAccessToken(wabaData.masked_access_token ?? "");
+      nextWaba = {
+        wabaId: wabaData.waba_id ?? "",
+        phoneNumberId: wabaData.phone_number_id ?? "",
+        hasAccessToken: Boolean(wabaData.has_access_token),
+        maskedAccessToken: wabaData.masked_access_token ?? "",
+        verifyToken: wabaData.verify_token ?? "",
+        displayPhone: wabaData.display_phone ?? "",
+      };
+      setWabaId(nextWaba.wabaId);
+      setPhoneNumberId(nextWaba.phoneNumberId);
+      setHasAccessToken(nextWaba.hasAccessToken);
+      setMaskedAccessToken(nextWaba.maskedAccessToken);
       setAccessTokenInput("");
-      setVerifyToken(wabaData.verify_token ?? "");
-      setDisplayPhone(wabaData.display_phone ?? "");
+      setVerifyToken(nextWaba.verifyToken);
+      setDisplayPhone(nextWaba.displayPhone);
     }
     if (evRes.ok) {
       const evData = (await evRes.json()) as {
         events?: Array<{ key: string; label: string; description?: string }>;
       };
-      setFlowEvents(evData.events ?? []);
+      nextEvents = evData.events ?? [];
+      setFlowEvents(nextEvents);
     }
     if (tplRes.ok) {
       const tplData = (await tplRes.json()) as {
         templates?: Array<{ name: string; status?: string }>;
       };
-      setAvailableTemplates(tplData.templates ?? []);
+      nextTemplates = tplData.templates ?? [];
+      setAvailableTemplates(nextTemplates);
     }
+
+    workspaceClientCache.set(slug, {
+      workspace: matched,
+      statuses: nextStatuses,
+      appointments: nextAppointments,
+      auditLogs: nextAuditLogs,
+      wsFlows: nextFlows,
+      flowEvents: nextEvents,
+      availableTemplates: nextTemplates,
+      ...nextWaba,
+      updatedAt: Date.now(),
+    });
     setLoadingData(false);
   }, [slug, statusFilter, searchQuery, actionFilter, dateRangeLabel]);
 
@@ -1274,19 +1371,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     </div>
 
                     <div className="w-24 h-12 shrink-0">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart
-                          data={kpi.series.map((v, i) => ({ i, v }))}
-                        >
-                          <Line
-                            type="monotone"
-                            dataKey="v"
-                            stroke={kpi.color}
-                            strokeWidth={2}
-                            dot={false}
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
+                      <KpiSparkline series={kpi.series} color={kpi.color} />
                     </div>
                   </div>
                 ))}
@@ -1305,26 +1390,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                   </div>
 
                   <div className="h-52 my-2">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={donutData}
-                          dataKey="value"
-                          nameKey="name"
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={52}
-                          outerRadius={76}
-                          paddingAngle={3}
-                          stroke="none"
-                        >
-                          {donutData.map((entry) => (
-                            <Cell key={entry.key} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip />
-                      </PieChart>
-                    </ResponsiveContainer>
+                    <StatusBreakdownChart donutData={donutData} />
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#F2F4F7]">
@@ -1378,49 +1444,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                   </div>
 
                   <div className="h-64">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={performanceSeries}>
-                        <CartesianGrid
-                          strokeDasharray="4 4"
-                          vertical={false}
-                          stroke="#EAECF0"
-                        />
-                        <XAxis
-                          dataKey="label"
-                          tick={{ fill: "#9CA3AF", fontSize: 11 }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
-                        <YAxis
-                          allowDecimals={false}
-                          tick={{ fill: "#9CA3AF", fontSize: 11 }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
-                        <Tooltip />
-                        <Line
-                          type="monotone"
-                          dataKey="bookings"
-                          stroke="#6E56CF"
-                          strokeWidth={2}
-                          dot={false}
-                        />
-                        <Line
-                          type="monotone"
-                          dataKey="purchased"
-                          stroke="#2E9E76"
-                          strokeWidth={2}
-                          dot={false}
-                        />
-                        <Line
-                          type="monotone"
-                          dataKey="noPurchase"
-                          stroke="#E7A3D3"
-                          strokeWidth={2}
-                          dot={false}
-                        />
-                      </LineChart>
-                    </ResponsiveContainer>
+                    <PerformanceLineChart performanceSeries={performanceSeries} />
                   </div>
                 </div>
               </div>

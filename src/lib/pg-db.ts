@@ -68,6 +68,9 @@ function getSql(): SqlTagFn {
       url.includes("sslmode=disable");
     globalForPool.__localPgPool = new Pool({
       connectionString: url,
+      max: 5,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
     });
   }
@@ -94,6 +97,16 @@ export async function ensurePgSchema(): Promise<void> {
   if (!globalForPg.__pgSchemaPromise) {
     globalForPg.__pgSchemaPromise = (async () => {
       const sql = getSql();
+
+      // Fast path on warm/cold starts when schema & workspace indexes are already initialized
+      const [schemaCheck] = await sql`
+        SELECT
+          to_regclass('public.workspace_hidden_statuses') AS hidden_tbl,
+          to_regclass('public.drip_flows_ws_idx') AS flows_idx
+      `;
+      if (schemaCheck?.hidden_tbl && schemaCheck?.flows_idx) {
+        return;
+      }
 
       await sql`
         CREATE TABLE IF NOT EXISTS patients (
@@ -638,6 +651,26 @@ export async function ensurePgSchema(): Promise<void> {
             flow_type = EXCLUDED.flow_type
         `;
       }
+      await sql`
+        CREATE INDEX IF NOT EXISTS drip_flows_ws_idx
+        ON drip_flows(workspace_id, is_core DESC, created_at ASC)
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS drip_steps_ws_flow_idx
+        ON drip_steps(workspace_id, flow_id, step_order ASC)
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS appointments_ws_created_idx
+        ON appointments(workspace_id, created_at DESC)
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS whatsapp_queue_ws_step_idx
+        ON whatsapp_queue(workspace_id, drip_step_id)
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS appt_statuses_ws_idx
+        ON appointment_statuses(workspace_id, sort_order ASC)
+      `;
     })().catch((err) => {
       globalForPg.__pgSchemaPromise = undefined;
       throw err;
@@ -656,45 +689,46 @@ export async function pgGetFlowsWithStats(
   await ensurePgSchema();
   const sql = getSql();
 
-  const flowRows = await sql`
-    SELECT id, workspace_id, trigger_event, trigger_config, trigger_x, trigger_y, flow_edges,
-           flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
-    FROM drip_flows
-    WHERE workspace_id = ${workspaceId}
-    ORDER BY is_core DESC, CASE trigger_event
-      WHEN 'booking_created' THEN 1
-      WHEN 'BOOKING_CREATED' THEN 1
-      WHEN 'pre_appointment' THEN 2
-      WHEN 'BEFORE_APPOINTMENT' THEN 2
-      WHEN 'completed' THEN 3
-      WHEN 'STATUS_COMPLETED' THEN 3
-      WHEN 'no_show' THEN 4
-      WHEN 'STATUS_NO_SHOW' THEN 4
-      WHEN 'menu' THEN 5
-      ELSE 6
-    END, created_at ASC
-  `;
-
-  const stepRows = await sql`
-    SELECT id, workspace_id, flow_id, step_order, node_type, trigger_type, event_key, keyword,
-           fixed_datetime, prompt_text, parent_step_id, branch_key, branch_options,
-           template_name, delay_value, delay_unit, timing_direction, timing_mode, send_window,
-           recipient_type, variable_mappings, position_x, position_y, enabled, created_at
-    FROM drip_steps
-    WHERE workspace_id = ${workspaceId}
-    ORDER BY step_order ASC
-  `;
-
-  const edgeRows = await sql`
-    SELECT id, flow_id, source_node_id, target_node_id, branch_key, branch_label, trigger_type
-    FROM drip_edges
-  `;
-
-  const queueRows = await sql`
-    SELECT drip_step_id, status, delivery_status
-    FROM whatsapp_queue
-    WHERE workspace_id = ${workspaceId} AND drip_step_id IS NOT NULL
-  `;
+  const [flowRows, stepRows, edgeRows, queueRows] = await Promise.all([
+    sql`
+      SELECT id, workspace_id, trigger_event, trigger_config, trigger_x, trigger_y, flow_edges,
+             flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
+      FROM drip_flows
+      WHERE workspace_id = ${workspaceId}
+      ORDER BY is_core DESC, CASE trigger_event
+        WHEN 'booking_created' THEN 1
+        WHEN 'BOOKING_CREATED' THEN 1
+        WHEN 'pre_appointment' THEN 2
+        WHEN 'BEFORE_APPOINTMENT' THEN 2
+        WHEN 'completed' THEN 3
+        WHEN 'STATUS_COMPLETED' THEN 3
+        WHEN 'no_show' THEN 4
+        WHEN 'STATUS_NO_SHOW' THEN 4
+        WHEN 'menu' THEN 5
+        ELSE 6
+      END, created_at ASC
+    `,
+    sql`
+      SELECT id, workspace_id, flow_id, step_order, node_type, trigger_type, event_key, keyword,
+             fixed_datetime, prompt_text, parent_step_id, branch_key, branch_options,
+             template_name, delay_value, delay_unit, timing_direction, timing_mode, send_window,
+             recipient_type, variable_mappings, position_x, position_y, enabled, created_at
+      FROM drip_steps
+      WHERE workspace_id = ${workspaceId}
+      ORDER BY step_order ASC
+    `,
+    sql`
+      SELECT e.id, e.flow_id, e.source_node_id, e.target_node_id, e.branch_key, e.branch_label, e.trigger_type
+      FROM drip_edges e
+      INNER JOIN drip_flows f ON f.id = e.flow_id
+      WHERE f.workspace_id = ${workspaceId}
+    `,
+    sql`
+      SELECT drip_step_id, status, delivery_status
+      FROM whatsapp_queue
+      WHERE workspace_id = ${workspaceId} AND drip_step_id IS NOT NULL
+    `,
+  ]);
 
   const statsMap = new Map<
     string,
