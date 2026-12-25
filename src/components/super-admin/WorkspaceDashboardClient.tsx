@@ -1939,13 +1939,28 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     ])
                   ).filter(Boolean);
 
+                  const baseFlowEvents = flowEvents.filter(
+                    (e) => !e.key.startsWith("status:")
+                  );
+                  const liveStatusEvents = statuses.map((st) => ({
+                    key: `status:${st.key}`,
+                    label: `Status: ${st.label}`,
+                    description: st.description ?? undefined,
+                  }));
+                  const liveEventOptions = [
+                    ...baseFlowEvents,
+                    ...liveStatusEvents,
+                  ];
+
                   const currentEventKey =
                     activeFlow.trigger_config?.eventKey ||
                     activeFlow.trigger_event ||
-                    "booking_created";
-                  const matchedEvt = flowEvents.find(
+                    "appointment_booked";
+                  const matchedEvt = liveEventOptions.find(
                     (e) => e.key === currentEventKey
                   );
+                  const isMissingTrigger =
+                    Boolean(currentEventKey) && !matchedEvt;
 
                   return (
                     <>
@@ -2220,9 +2235,10 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                   Event Source
                                 </label>
                                 <select
-                                  value={currentEventKey}
+                                  value={isMissingTrigger ? "" : currentEventKey}
                                   onChange={(e) => {
                                     const nextKey = e.target.value;
+                                    if (!nextKey) return;
                                     mutateActiveFlow((f) => ({
                                       ...f,
                                       trigger_event: nextKey,
@@ -2235,17 +2251,27 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                   }}
                                   className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs text-[#18181B]"
                                 >
-                                  {flowEvents.length === 0 && (
-                                    <option value={currentEventKey}>
-                                      {currentEventKey}
+                                  {isMissingTrigger && (
+                                    <option value="" disabled>
+                                      Deleted/missing trigger ({currentEventKey}) — select one…
                                     </option>
                                   )}
-                                  {flowEvents.map((ev) => (
+                                  {liveEventOptions.map((ev) => (
                                     <option key={ev.key} value={ev.key}>
                                       {ev.label} ({ev.key})
                                     </option>
                                   ))}
                                 </select>
+                                {isMissingTrigger && (
+                                  <p className="mt-1.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-1.5 text-[11px] text-[#B45309]">
+                                    Saved trigger{" "}
+                                    <code className="font-mono">
+                                      {currentEventKey}
+                                    </code>{" "}
+                                    was removed from Status Registry. Select a
+                                    valid active trigger above.
+                                  </p>
+                                )}
                               </div>
 
                               {currentEventKey === "keyword_match" && (

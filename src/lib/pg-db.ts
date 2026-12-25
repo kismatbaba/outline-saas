@@ -1930,23 +1930,10 @@ export async function pgListFlowEvents(
   const rows = await sql`
     SELECT id, key, label, description, is_system, created_at
     FROM flow_events
+    WHERE key NOT LIKE 'status:%'
     ORDER BY is_system DESC, created_at ASC
   `;
-  const statusRows =
-    workspaceId && workspaceId !== "all"
-      ? await sql`
-          SELECT s.id, s.workspace_id, s.key, s.label, s.description, s.is_system, s.created_at, w.name AS workspace_name
-          FROM appointment_statuses s
-          LEFT JOIN workspaces w ON w.id = s.workspace_id
-          WHERE s.workspace_id IS NULL OR s.workspace_id = ${workspaceId}
-          ORDER BY s.sort_order ASC, s.created_at ASC
-        `
-      : await sql`
-          SELECT s.id, s.workspace_id, s.key, s.label, s.description, s.is_system, s.created_at, w.name AS workspace_name
-          FROM appointment_statuses s
-          LEFT JOIN workspaces w ON w.id = s.workspace_id
-          ORDER BY s.sort_order ASC, s.created_at ASC
-        `;
+  const activeStatuses = await pgListAppointmentStatuses(workspaceId);
 
   const baseEvents: FlowEventItem[] = rows.map((r) => ({
     id: r.id as string,
@@ -1958,20 +1945,20 @@ export async function pgListFlowEvents(
   }));
 
   const seenKeys = new Set(baseEvents.map((e) => e.key));
-  for (const st of statusRows) {
-    const statusEventKey = `status:${st.key as string}`;
+  for (const st of activeStatuses) {
+    const statusEventKey = `status:${st.key}`;
     if (!seenKeys.has(statusEventKey)) {
       seenKeys.add(statusEventKey);
-      const wsSuffix = st.workspace_name ? ` [${st.workspace_name as string}]` : "";
+      const wsSuffix = st.workspace_name ? ` [${st.workspace_name}]` : "";
       baseEvents.push({
-        id: `evt_st_${st.id as string}`,
+        id: `evt_st_${st.id}`,
         key: statusEventKey,
-        label: `Status: ${st.label as string}${wsSuffix}`,
+        label: `Status: ${st.label}${wsSuffix}`,
         description:
-          (st.description as string | null) ??
-          `Fires when SUPER_ADMIN marks an appointment as ${st.key as string}.`,
-        is_system: Boolean(st.is_system),
-        created_at: st.created_at as string,
+          st.description ??
+          `Fires when SUPER_ADMIN marks an appointment as ${st.key}.`,
+        is_system: st.is_system,
+        created_at: st.created_at,
       });
     }
   }
