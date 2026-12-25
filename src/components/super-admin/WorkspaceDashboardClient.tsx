@@ -10,10 +10,13 @@ import {
   Check,
   ChevronRight,
   Copy,
+  CornerUpLeft,
+  ExternalLink,
   GitBranch,
   LayoutGrid,
   PanelLeft,
   PanelLeftClose,
+  Phone,
   Plus,
   RefreshCw,
   Search,
@@ -3103,20 +3106,26 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
             </section>
           )}
 
-          {/* Create / Edit Template Modal */}
+          {/* Create / Edit Template Modal (2-Column Split with Live WhatsApp Preview) */}
           {templateModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
-              <div className="w-full max-w-lg rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
-                  <h3 className="text-[15px] font-medium text-[#18181B]">
-                    {editingMetaTemplateId
-                      ? `Edit Template: ${tplName}`
-                      : "+ Create & Submit Meta Template"}
-                  </h3>
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/30 backdrop-blur-xs p-4">
+              <div className="w-full max-w-4xl rounded-2xl bg-white border border-[#EAECF0] shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
+                <div className="px-6 py-4 border-b border-[#F2F4F7] flex items-center justify-between shrink-0">
+                  <div>
+                    <h3 className="text-[15px] font-medium text-[#18181B]">
+                      {editingMetaTemplateId
+                        ? `Edit Template: ${tplName}`
+                        : "+ Create & Submit Meta Template"}
+                    </h3>
+                    <p className="text-[11px] text-[#9CA3AF] mt-0.5">
+                      Configure template components on the left and verify the
+                      live WhatsApp rendering on the right.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setTemplateModalOpen(false)}
-                    className="p-1 text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+                    className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#18181B] hover:bg-[#F9FAFB] cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -3124,193 +3133,305 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
 
                 <form
                   onSubmit={handleSubmitWorkspaceTemplate}
-                  className="p-5 space-y-3.5 text-xs max-h-[80vh] overflow-y-auto"
+                  className="grid grid-cols-1 lg:grid-cols-[1fr_340px] flex-1 min-h-0 overflow-y-auto"
                 >
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-1">
-                      <label className="block font-medium text-[#6B7280] mb-1">
-                        Template Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        disabled={Boolean(editingMetaTemplateId)}
-                        placeholder="e.g. followup_check"
-                        value={tplName}
-                        onChange={(e) => setTplName(e.target.value)}
-                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 font-mono text-xs disabled:bg-[#F9FAFB]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium text-[#6B7280] mb-1">
-                        Category
-                      </label>
-                      <select
-                        value={tplCategory}
-                        onChange={(e) =>
-                          setTplCategory(
-                            e.target.value as
-                              | "UTILITY"
-                              | "MARKETING"
-                              | "AUTHENTICATION"
-                          )
-                        }
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs"
-                      >
-                        <option value="UTILITY">UTILITY</option>
-                        <option value="MARKETING">MARKETING</option>
-                        <option value="AUTHENTICATION">AUTHENTICATION</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-medium text-[#6B7280] mb-1">
-                        Language
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        disabled={Boolean(editingMetaTemplateId)}
-                        placeholder="en"
-                        value={tplLanguage}
-                        onChange={(e) => setTplLanguage(e.target.value)}
-                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs disabled:bg-[#F9FAFB]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-medium text-[#6B7280] mb-1">
-                      Header (Optional plain text)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Appointment Reminder"
-                      value={tplHeader}
-                      onChange={(e) => setTplHeader(e.target.value)}
-                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-medium text-[#6B7280] mb-1">
-                      Body (use {"{{1}}"}, {"{{2}}"} for variables)
-                    </label>
-                    <textarea
-                      required
-                      rows={4}
-                      placeholder="Hi {{1}}, your appointment at {{2}} is confirmed."
-                      value={tplBody}
-                      onChange={(e) => setTplBody(e.target.value)}
-                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-medium text-[#6B7280] mb-1">
-                      Footer (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Reply STOP to opt out"
-                      value={tplFooter}
-                      onChange={(e) => setTplFooter(e.target.value)}
-                      className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
-                    />
-                  </div>
-
-                  <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-[#6B7280]">
-                        Interactive Buttons (Optional)
-                      </span>
-                      {tplButtons.length < 3 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setTplButtons((prev) => [
-                              ...prev,
-                              {
-                                type: "QUICK_REPLY",
-                                text: `Option ${String.fromCharCode(65 + prev.length)}`,
-                              },
-                            ])
-                          }
-                          className="text-[11px] font-medium text-[#6E56CF] cursor-pointer"
-                        >
-                          + Add Quick Reply
-                        </button>
-                      )}
-                    </div>
-                    {tplButtons.map((btn, idx) => (
-                      <div key={idx} className="flex items-center gap-2">
-                        <select
-                          value={btn.type}
-                          onChange={(e) =>
-                            setTplButtons((prev) =>
-                              prev.map((b, i) =>
-                                i === idx
-                                  ? {
-                                      ...b,
-                                      type: e.target
-                                        .value as WorkspaceTemplateButton["type"],
-                                    }
-                                  : b
-                              )
-                            )
-                          }
-                          className="rounded-lg border border-[#EAECF0] bg-white px-2 py-1.5 text-xs"
-                        >
-                          <option value="QUICK_REPLY">Quick Reply</option>
-                          <option value="URL">CTA URL</option>
-                          <option value="PHONE_NUMBER">Call</option>
-                        </select>
+                  {/* Left Column: Template Form */}
+                  <div className="p-6 space-y-4 text-xs border-b lg:border-b-0 lg:border-r border-[#F2F4F7]">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-1">
+                        <label className="block font-medium text-[#6B7280] mb-1">
+                          Template Name
+                        </label>
                         <input
                           type="text"
-                          value={btn.text}
-                          onChange={(e) =>
-                            setTplButtons((prev) =>
-                              prev.map((b, i) =>
-                                i === idx ? { ...b, text: e.target.value } : b
-                              )
-                            )
-                          }
-                          placeholder="Button label"
-                          className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1.5 text-xs"
+                          required
+                          disabled={Boolean(editingMetaTemplateId)}
+                          placeholder="e.g. followup_check"
+                          value={tplName}
+                          onChange={(e) => setTplName(e.target.value)}
+                          className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 font-mono text-xs disabled:bg-[#F9FAFB]"
                         />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setTplButtons((prev) =>
-                              prev.filter((_, i) => i !== idx)
+                      </div>
+                      <div>
+                        <label className="block font-medium text-[#6B7280] mb-1">
+                          Category
+                        </label>
+                        <select
+                          value={tplCategory}
+                          onChange={(e) =>
+                            setTplCategory(
+                              e.target.value as
+                                | "UTILITY"
+                                | "MARKETING"
+                                | "AUTHENTICATION"
                             )
                           }
-                          className="text-[#9CA3AF] hover:text-[#D96A6A] px-1 cursor-pointer"
+                          className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs"
                         >
-                          ×
-                        </button>
+                          <option value="UTILITY">UTILITY</option>
+                          <option value="MARKETING">MARKETING</option>
+                          <option value="AUTHENTICATION">AUTHENTICATION</option>
+                        </select>
                       </div>
-                    ))}
+                      <div>
+                        <label className="block font-medium text-[#6B7280] mb-1">
+                          Language
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          disabled={Boolean(editingMetaTemplateId)}
+                          placeholder="en"
+                          value={tplLanguage}
+                          onChange={(e) => setTplLanguage(e.target.value)}
+                          className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs disabled:bg-[#F9FAFB]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-[#6B7280] mb-1">
+                        Header (Optional plain text)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Appointment Reminder"
+                        value={tplHeader}
+                        onChange={(e) => setTplHeader(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-[#6B7280] mb-1">
+                        Body (use {"{{1}}"}, {"{{2}}"} for variables)
+                      </label>
+                      <textarea
+                        required
+                        rows={5}
+                        placeholder="Hi {{1}}, your appointment at {{2}} is confirmed."
+                        value={tplBody}
+                        onChange={(e) => setTplBody(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-[#6B7280] mb-1">
+                        Footer (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Reply STOP to opt out"
+                        value={tplFooter}
+                        onChange={(e) => setTplFooter(e.target.value)}
+                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-[#6B7280]">
+                          Interactive Buttons (Optional)
+                        </span>
+                        {tplButtons.length < 3 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTplButtons((prev) => [
+                                ...prev,
+                                {
+                                  type: "QUICK_REPLY",
+                                  text: `Option ${String.fromCharCode(65 + prev.length)}`,
+                                },
+                              ])
+                            }
+                            className="text-[11px] font-medium text-[#6E56CF] cursor-pointer"
+                          >
+                            + Add Quick Reply
+                          </button>
+                        )}
+                      </div>
+                      {tplButtons.map((btn, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <select
+                            value={btn.type}
+                            onChange={(e) =>
+                              setTplButtons((prev) =>
+                                prev.map((b, i) =>
+                                  i === idx
+                                    ? {
+                                        ...b,
+                                        type: e.target
+                                          .value as WorkspaceTemplateButton["type"],
+                                      }
+                                    : b
+                                )
+                              )
+                            }
+                            className="rounded-lg border border-[#EAECF0] bg-white px-2 py-1.5 text-xs"
+                          >
+                            <option value="QUICK_REPLY">Quick Reply</option>
+                            <option value="URL">CTA URL</option>
+                            <option value="PHONE_NUMBER">Call</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={btn.text}
+                            onChange={(e) =>
+                              setTplButtons((prev) =>
+                                prev.map((b, i) =>
+                                  i === idx ? { ...b, text: e.target.value } : b
+                                )
+                              )
+                            }
+                            placeholder="Button label"
+                            className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTplButtons((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="text-[#9CA3AF] hover:text-[#D96A6A] px-1 cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F2F4F7]">
+                      <button
+                        type="button"
+                        onClick={() => setTemplateModalOpen(false)}
+                        className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={submittingTemplate}
+                        className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                      >
+                        {submittingTemplate
+                          ? "Submitting to Meta…"
+                          : editingMetaTemplateId
+                            ? "Save & Resubmit to Meta"
+                            : "Submit to Meta for Approval"}
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setTemplateModalOpen(false)}
-                      className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={submittingTemplate}
-                      className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
-                    >
-                      {submittingTemplate
-                        ? "Submitting to Meta…"
-                        : editingMetaTemplateId
-                          ? "Save & Resubmit to Meta"
-                          : "Submit to Meta for Approval"}
-                    </button>
+                  {/* Right Column: Live WhatsApp Template Preview */}
+                  <div className="bg-[#F9FAFB] p-5 flex flex-col justify-between">
+                    <div className="lg:sticky lg:top-0 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#18181B]">
+                          Template preview
+                        </span>
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white border border-[#EAECF0] text-[#6B7280]">
+                          {tplCategory} · {tplLanguage || "en"}
+                        </span>
+                      </div>
+
+                      <div
+                        className="rounded-2xl border border-[#E5DDD5] p-4 min-h-[280px] flex flex-col justify-center"
+                        style={{
+                          backgroundColor: "#efeae2",
+                          backgroundImage:
+                            "radial-gradient(rgba(17, 27, 33, 0.045) 1px, transparent 1px)",
+                          backgroundSize: "16px 16px",
+                        }}
+                      >
+                        <div className="max-w-[280px] w-full mx-auto">
+                          {/* Incoming WhatsApp Message Bubble */}
+                          <div
+                            className={`bg-white shadow-sm px-3 py-2.5 text-[#111b21] ${
+                              tplButtons.filter((b) => b.text.trim()).length > 0
+                                ? "rounded-t-lg rounded-br-lg rounded-bl-sm"
+                                : "rounded-lg"
+                            }`}
+                          >
+                            {tplHeader.trim() && (
+                              <p className="text-[13px] font-semibold text-[#111b21] mb-1 leading-snug">
+                                {tplHeader.trim()}
+                              </p>
+                            )}
+
+                            <p className="text-[13px] leading-[1.42] text-[#111b21] whitespace-pre-wrap break-words">
+                              {(
+                                tplBody ||
+                                "Hi {{1}}, your appointment at {{2}} is confirmed."
+                              )
+                                .split(/(\{\{\d+\}\})/g)
+                                .map((part, idx) =>
+                                  /^\{\{\d+\}\}$/.test(part) ? (
+                                    <span
+                                      key={idx}
+                                      className="inline-block px-1 py-0.2 rounded bg-[#EDE9FE] text-[#6E56CF] font-mono text-[11px] font-semibold mx-0.5"
+                                    >
+                                      {part}
+                                    </span>
+                                  ) : (
+                                    <React.Fragment key={idx}>
+                                      {part}
+                                    </React.Fragment>
+                                  )
+                                )}
+                            </p>
+
+                            <div className="flex items-end justify-between gap-2 mt-1.5">
+                              {tplFooter.trim() ? (
+                                <p className="text-[11px] text-[#667781] leading-tight">
+                                  {tplFooter.trim()}
+                                </p>
+                              ) : (
+                                <span />
+                              )}
+                              <span className="text-[10px] text-[#667781] tabular-nums shrink-0 leading-none">
+                                {new Intl.DateTimeFormat("en-GB", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                  hour12: false,
+                                }).format(new Date())}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Interactive Quick-Reply / CTA Buttons Stacked Underneath */}
+                          {tplButtons.filter((b) => b.text.trim()).length >
+                            0 && (
+                            <div className="mt-1 bg-white rounded-lg shadow-sm overflow-hidden divide-y divide-[#EFEFEF]">
+                              {tplButtons
+                                .filter((b) => b.text.trim())
+                                .map((btn, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="px-3 py-2 flex items-center justify-center gap-1.5 text-[12px] font-medium text-[#00a884]"
+                                  >
+                                    {btn.type === "URL" ? (
+                                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                    ) : btn.type === "PHONE_NUMBER" ? (
+                                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                                    ) : (
+                                      <CornerUpLeft className="w-3.5 h-3.5 shrink-0" />
+                                    )}
+                                    <span className="truncate">{btn.text}</span>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
+                        Meta reviews submitted templates before they can be
+                        triggered in live WhatsApp Flows.
+                      </p>
+                    </div>
                   </div>
                 </form>
               </div>
