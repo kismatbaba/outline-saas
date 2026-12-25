@@ -2017,7 +2017,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                         className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F3F0FF] hover:border-[#E4DDFF] hover:text-[#6E56CF] px-2.5 py-1 text-xs font-medium text-[#18181B] cursor-pointer transition-colors"
                       >
                         <User className="w-3 h-3 text-[#6E56CF]" />
-                        + Patient
+                        + Lead
                       </button>
                       <button
                         type="button"
@@ -2030,7 +2030,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                         className="inline-flex items-center gap-1 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F3F0FF] hover:border-[#E4DDFF] hover:text-[#6E56CF] px-2.5 py-1 text-xs font-medium text-[#18181B] cursor-pointer transition-colors"
                       >
                         <Stethoscope className="w-3 h-3 text-[#6E56CF]" />
-                        + Doctor
+                        + Owner
                       </button>
                       <button
                         type="button"
@@ -2561,7 +2561,13 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                             <div className="space-y-3.5 text-xs">
                               <div className="flex items-center justify-between">
                                 <span className="inline-flex px-2.5 py-0.5 rounded-full bg-[#F3F0FF] text-[#6E56CF] font-medium">
-                                  {inspectedStep.node_type ?? "MESSAGE"}
+                                  {inspectedStep.recipient_type === "DOCTOR" ||
+                                  inspectedStep.recipient_type === "ALERT"
+                                    ? "OWNER ALERT"
+                                    : inspectedStep.node_type === "MESSAGE" ||
+                                        !inspectedStep.node_type
+                                      ? "LEAD MESSAGE"
+                                      : inspectedStep.node_type}
                                 </span>
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <input

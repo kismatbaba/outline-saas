@@ -323,14 +323,14 @@ function MiroStepCardNode({ data, selected }: NodeProps<Node<StepNodeData>>) {
               <button
                 type="button"
                 onClick={() => onToggleRecipient(step.id)}
-                title="Switch Customer / Alert"
+                title="Switch Lead / Owner"
                 className={`px-2 py-0.5 rounded-full font-semibold cursor-pointer ${
                   isDoctor
                     ? "text-purple-700 bg-purple-50 hover:bg-purple-100"
                     : "text-blue-700 bg-blue-50 hover:bg-blue-100"
                 }`}
               >
-                {isDoctor ? "Alert" : "Customer"}
+                {isDoctor ? "Owner" : "Lead"}
               </button>
 
               <button
@@ -407,12 +407,12 @@ function MiroStepCardNode({ data, selected }: NodeProps<Node<StepNodeData>>) {
           ) : isDoctor ? (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-purple-700">
               <Stethoscope className="w-3 h-3" />
-              Doctor Alert · {doctorPhone}
+              Owner Alert · {doctorPhone}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700">
               <User className="w-3 h-3" />
-              Patient Message
+              Lead Message
             </span>
           )}
 
@@ -433,7 +433,7 @@ function MiroStepCardNode({ data, selected }: NodeProps<Node<StepNodeData>>) {
           </p>
         ) : isEnd ? (
           <p className="text-xs font-medium text-[#64748B]">
-            Completes active patient session
+            Completes active lead session
           </p>
         ) : (
           <>
@@ -1216,7 +1216,7 @@ function FlowCanvasInner({
             <div className="relative group">
               <button
                 type="button"
-                aria-label="Customer Message"
+                aria-label="Lead Message"
                 onClick={() =>
                   onAddPatientNode(getCenterFlowPos(flow.steps.length))
                 }
@@ -1224,13 +1224,13 @@ function FlowCanvasInner({
               >
                 <User className="w-4 h-4" />
               </button>
-              <DockTooltip label="Customer Message" />
+              <DockTooltip label="Lead Message" />
             </div>
 
             <div className="relative group">
               <button
                 type="button"
-                aria-label="Alert"
+                aria-label="Owner Alert"
                 onClick={() =>
                   onAddDoctorNode(getCenterFlowPos(flow.steps.length))
                 }
@@ -1238,7 +1238,7 @@ function FlowCanvasInner({
               >
                 <Stethoscope className="w-4 h-4" />
               </button>
-              <DockTooltip label="Alert" />
+              <DockTooltip label="Owner Alert" />
             </div>
 
             <div className="relative group">
