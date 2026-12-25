@@ -335,6 +335,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [publishingFlow, setPublishingFlow] = useState(false);
   const [undoStack, setUndoStack] = useState<CanvasFlow[]>([]);
   const [redoStack, setRedoStack] = useState<CanvasFlow[]>([]);
   const [flowEvents, setFlowEvents] = useState<
@@ -731,8 +732,12 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   };
 
   const persistFlow = useCallback(
-    async (flowToSave: CanvasFlow) => {
-      setSaveStatus("saving");
+    async (flowToSave: CanvasFlow, opts?: { publish?: boolean }) => {
+      if (opts?.publish) {
+        setPublishingFlow(true);
+      } else {
+        setSaveStatus("saving");
+      }
       setSaveError(null);
       try {
         const res = await fetch(
@@ -744,17 +749,21 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
               flowId: flowToSave.id,
               name: flowToSave.name,
               triggerEvent: flowToSave.trigger_event,
-              triggerConfig: flowToSave.trigger_config,
+              triggerConfig: opts?.publish
+                ? { ...flowToSave.trigger_config, published: true }
+                : flowToSave.trigger_config,
               triggerX: flowToSave.trigger_x,
               triggerY: flowToSave.trigger_y,
               flowEdges: flowToSave.flow_edges,
               enabled: flowToSave.enabled,
               steps: flowToSave.steps,
+              publish: opts?.publish ?? false,
             }),
           }
         );
         const data = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
+          flows?: CanvasFlow[];
           error?: string;
         };
         if (!res.ok || !data.ok) {
@@ -764,14 +773,24 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
           showToast(errMsg);
           return;
         }
+        if (Array.isArray(data.flows)) {
+          setWsFlows(data.flows);
+        }
         setSaveStatus("saved");
         setSaveError(null);
+        if (opts?.publish) {
+          showToast(`Published "${flowToSave.name}" live!`);
+        }
       } catch (err) {
         const errMsg =
           err instanceof Error ? err.message : "Network error while saving flow.";
         setSaveStatus("error");
         setSaveError(errMsg);
         showToast(errMsg);
+      } finally {
+        if (opts?.publish) {
+          setPublishingFlow(false);
+        }
       }
     },
     [slug]
@@ -2067,28 +2086,64 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span
-                    title={saveError ?? undefined}
-                    className={`text-xs font-medium px-2.5 py-1 rounded-full ${
-                      saveStatus === "saving"
-                        ? "bg-[#FFFBEB] text-[#B47A2A]"
-                        : saveStatus === "saved"
-                          ? "bg-[#ECFDF3] text-[#2E9E76]"
-                          : saveStatus === "error"
-                            ? "bg-[#FEF3F2] text-[#D96A6A]"
-                            : "text-[#9CA3AF]"
-                    }`}
-                  >
-                    {saveStatus === "saving"
-                      ? "Saving…"
-                      : saveStatus === "saved"
-                        ? "Saved"
-                        : saveStatus === "error"
-                          ? saveError
-                            ? `Save failed: ${saveError}`
-                            : "Save failed"
-                          : "Auto-save ready"}
-                  </span>
+                  {activeFlow && (() => {
+                    const isPublishedCurrent =
+                      Boolean(activeFlow.published_graph_json) &&
+                      JSON.stringify(activeFlow.published_graph_json) ===
+                        JSON.stringify({
+                          trigger_event: activeFlow.trigger_event,
+                          trigger_config: activeFlow.trigger_config ?? {},
+                          trigger_x: activeFlow.trigger_x ?? null,
+                          trigger_y: activeFlow.trigger_y ?? null,
+                          flow_edges: activeFlow.flow_edges ?? [],
+                          steps: activeFlow.steps,
+                        });
+                    return (
+                      <>
+                        <span
+                          className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
+                            isPublishedCurrent
+                              ? "bg-[#ECFDF3] text-[#2E9E76] border-[#D1F7E3]"
+                              : "bg-[#FFFBEB] text-[#B47A2A] border-[#FDE68A]"
+                          }`}
+                        >
+                          {isPublishedCurrent ? "Published" : "Draft"}
+                        </span>
+                        <span
+                          title={saveError ?? undefined}
+                          className={`text-xs font-medium px-2.5 py-1 rounded-full ${
+                            saveStatus === "saving"
+                              ? "bg-[#FFFBEB] text-[#B47A2A]"
+                              : saveStatus === "saved"
+                                ? "bg-[#ECFDF3] text-[#2E9E76]"
+                                : saveStatus === "error"
+                                  ? "bg-[#FEF3F2] text-[#D96A6A]"
+                                  : "text-[#9CA3AF]"
+                          }`}
+                        >
+                          {saveStatus === "saving"
+                            ? "Saving…"
+                            : saveStatus === "saved"
+                              ? "Saved"
+                              : saveStatus === "error"
+                                ? saveError
+                                  ? `Save failed: ${saveError}`
+                                  : "Save failed"
+                                : "Auto-save ready"}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={publishingFlow}
+                          onClick={() =>
+                            void persistFlow(activeFlow, { publish: true })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] disabled:opacity-60 text-white px-3.5 py-1 text-xs font-medium cursor-pointer transition-colors"
+                        >
+                          {publishingFlow ? "Publishing…" : "Publish Live"}
+                        </button>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -2676,6 +2731,144 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                   </p>
                                 )}
                               </div>
+
+                              {(() => {
+                                const selectedTpl = wsTemplates.find(
+                                  (t) => t.name === inspectedStep.template_name
+                                );
+                                const combinedTplText = `${selectedTpl?.header_text ?? ""}\n${selectedTpl?.body_text ?? ""}`;
+                                const detectedVars = Array.from(
+                                  new Set(
+                                    Array.from(
+                                      combinedTplText.matchAll(/\{\{(\d+)\}\}/g)
+                                    ).map((m) => Number(m[1]))
+                                  )
+                                ).sort((a, b) => a - b);
+
+                                if (detectedVars.length === 0) return null;
+
+                                const currentMappings =
+                                  inspectedStep.variable_mappings ?? {};
+
+                                return (
+                                  <div className="rounded-xl bg-[#F9FAFB] border border-[#EAECF0] p-3 space-y-2.5">
+                                    <div>
+                                      <p className="text-[11px] font-semibold text-[#18181B]">
+                                        Variable Mapping
+                                      </p>
+                                      <p className="text-[10px] text-[#6B7280]">
+                                        Map each template placeholder to a CRM
+                                        field or static value.
+                                      </p>
+                                    </div>
+                                    {detectedVars.map((varNum) => {
+                                      const keyStr = String(varNum);
+                                      const rawVal =
+                                        currentMappings[keyStr] ?? "lead.name";
+                                      const isStatic =
+                                        rawVal.startsWith("static:");
+                                      const staticText = isStatic
+                                        ? rawVal.slice("static:".length)
+                                        : "";
+
+                                      return (
+                                        <div
+                                          key={keyStr}
+                                          className="space-y-1.5"
+                                        >
+                                          <div className="flex items-center gap-2">
+                                            <span className="px-2 py-1 rounded-md bg-[#F3F0FF] text-[#6E56CF] font-mono text-[11px] shrink-0">
+                                              {`{{${varNum}}}`}
+                                            </span>
+                                            <select
+                                              value={
+                                                isStatic ? "__static__" : rawVal
+                                              }
+                                              onChange={(e) => {
+                                                const nextChoice =
+                                                  e.target.value;
+                                                const nextVal =
+                                                  nextChoice === "__static__"
+                                                    ? `static:${staticText || workspace?.name || ""}`
+                                                    : nextChoice;
+                                                mutateActiveFlow((f) => ({
+                                                  ...f,
+                                                  steps: f.steps.map((s) =>
+                                                    s.id === inspectedStep.id
+                                                      ? {
+                                                          ...s,
+                                                          variable_mappings: {
+                                                            ...(s.variable_mappings ??
+                                                              {}),
+                                                            [keyStr]: nextVal,
+                                                          },
+                                                        }
+                                                      : s
+                                                  ),
+                                                }));
+                                              }}
+                                              className="flex-1 rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs text-[#18181B]"
+                                            >
+                                              <option value="lead.name">
+                                                lead.name
+                                              </option>
+                                              <option value="lead.phone">
+                                                lead.phone
+                                              </option>
+                                              <option value="lead.email">
+                                                lead.email
+                                              </option>
+                                              <option value="lead.service">
+                                                lead.service
+                                              </option>
+                                              <option value="appointment.date">
+                                                appointment.date
+                                              </option>
+                                              <option value="appointment.slot">
+                                                appointment.slot
+                                              </option>
+                                              <option value="status.label">
+                                                status.label
+                                              </option>
+                                              <option value="workspace.name">
+                                                workspace.name
+                                              </option>
+                                              <option value="__static__">
+                                                Custom / Static value…
+                                              </option>
+                                            </select>
+                                          </div>
+                                          {isStatic && (
+                                            <input
+                                              type="text"
+                                              placeholder="e.g. The Outline"
+                                              value={staticText}
+                                              onChange={(e) =>
+                                                mutateActiveFlow((f) => ({
+                                                  ...f,
+                                                  steps: f.steps.map((s) =>
+                                                    s.id === inspectedStep.id
+                                                      ? {
+                                                          ...s,
+                                                          variable_mappings: {
+                                                            ...(s.variable_mappings ??
+                                                              {}),
+                                                            [keyStr]: `static:${e.target.value}`,
+                                                          },
+                                                        }
+                                                      : s
+                                                  ),
+                                                }))
+                                              }
+                                              className="w-full rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs"
+                                            />
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              })()}
 
                               <div>
                                 <label className="block text-[#6B7280] font-medium mb-1">

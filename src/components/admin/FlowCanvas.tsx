@@ -72,6 +72,7 @@ export interface CanvasStep {
     | "DELAY_AFTER_TRIGGER";
   send_window?: "ANYTIME" | "QUIET_HOURS_9AM_9PM";
   recipient_type: "PATIENT" | "DOCTOR" | "CUSTOMER" | "ALERT";
+  variable_mappings?: Record<string, string>;
   position_x?: number | null;
   position_y?: number | null;
   enabled: boolean;
@@ -114,6 +115,9 @@ export interface CanvasFlow {
   trigger_x?: number | null;
   trigger_y?: number | null;
   flow_edges?: CanvasEdgeConfig[];
+  draft_graph_json?: unknown;
+  published_graph_json?: unknown;
+  published_at?: string | null;
   steps: CanvasStep[];
 }
 

@@ -103,12 +103,17 @@ export async function ensurePgSchema(): Promise<void> {
         SELECT
           to_regclass('public.workspace_hidden_statuses') AS hidden_tbl,
           to_regclass('public.whatsapp_templates') AS templates_tbl,
-          to_regclass('public.drip_flows_ws_idx') AS flows_idx
+          to_regclass('public.drip_flows_ws_idx') AS flows_idx,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'drip_flows' AND column_name = 'published_graph_json'
+          ) AS has_flow_versioning
       `;
       if (
         schemaCheck?.hidden_tbl &&
         schemaCheck?.templates_tbl &&
-        schemaCheck?.flows_idx
+        schemaCheck?.flows_idx &&
+        schemaCheck?.has_flow_versioning
       ) {
         return;
       }
@@ -318,6 +323,9 @@ export async function ensurePgSchema(): Promise<void> {
       await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS description TEXT`;
       await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS is_core BOOLEAN NOT NULL DEFAULT false`;
       await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS menu_shortcuts JSONB NOT NULL DEFAULT '[]'::jsonb`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS draft_graph_json JSONB`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS published_graph_json JSONB`;
+      await sql`ALTER TABLE drip_flows ADD COLUMN IF NOT EXISTS published_at TEXT`;
 
       await sql`
         CREATE TABLE IF NOT EXISTS drip_steps (
@@ -725,6 +733,7 @@ export async function pgGetFlowsWithStats(
   const [flowRows, stepRows, edgeRows, queueRows] = await Promise.all([
     sql`
       SELECT id, workspace_id, trigger_event, trigger_config, trigger_x, trigger_y, flow_edges,
+             draft_graph_json, published_graph_json, published_at,
              flow_type, name, description, is_core, menu_shortcuts, enabled, created_at
       FROM drip_flows
       WHERE workspace_id = ${workspaceId}
@@ -886,6 +895,9 @@ export async function pgGetFlowsWithStats(
       menu_shortcuts: Array.isArray(f.menu_shortcuts)
         ? (f.menu_shortcuts as MenuShortcutItem[])
         : [],
+      draft_graph_json: (f.draft_graph_json as DbDripFlow["draft_graph_json"]) ?? null,
+      published_graph_json: (f.published_graph_json as DbDripFlow["published_graph_json"]) ?? null,
+      published_at: (f.published_at as string | null) ?? null,
       enabled: Boolean(f.enabled),
       created_at: f.created_at as string,
       steps,
@@ -1061,6 +1073,7 @@ export async function pgSaveFlow(
     enabled?: boolean;
     menuShortcuts?: MenuShortcutItem[];
     steps?: Partial<DbDripStep>[];
+    publish?: boolean;
   },
   workspaceId: string = DEFAULT_WORKSPACE_ID
 ) {
@@ -1184,7 +1197,7 @@ export async function pgSaveFlow(
           ${timingDirection},
           ${timingMode},
           ${s.send_window ?? "ANYTIME"},
-          ${s.recipient_type === "DOCTOR" ? "DOCTOR" : "PATIENT"},
+          ${s.recipient_type === "DOCTOR" || s.recipient_type === "ALERT" ? "DOCTOR" : "PATIENT"},
           ${JSON.stringify(s.variable_mappings ?? {})}::jsonb,
           ${typeof s.position_x === "number" ? s.position_x : null},
           ${typeof s.position_y === "number" ? s.position_y : null},
@@ -1195,7 +1208,41 @@ export async function pgSaveFlow(
     }
   }
 
-  return pgGetFlowsWithStats(workspaceId);
+  const updatedFlows = await pgGetFlowsWithStats(workspaceId);
+  const currentFlow = updatedFlows.find((f) => f.id === flowId);
+  if (currentFlow) {
+    const snapshot = {
+      trigger_event: currentFlow.trigger_event,
+      trigger_config: currentFlow.trigger_config ?? {},
+      trigger_x: currentFlow.trigger_x ?? null,
+      trigger_y: currentFlow.trigger_y ?? null,
+      flow_edges: currentFlow.flow_edges ?? [],
+      steps: currentFlow.steps,
+    };
+    const snapshotJson = JSON.stringify(snapshot);
+    if (patch.publish) {
+      const pubAt = new Date().toISOString();
+      await sql`
+        UPDATE drip_flows
+        SET draft_graph_json = ${snapshotJson}::jsonb,
+            published_graph_json = ${snapshotJson}::jsonb,
+            published_at = ${pubAt}
+        WHERE id = ${flowId}
+      `;
+      currentFlow.draft_graph_json = snapshot;
+      currentFlow.published_graph_json = snapshot;
+      currentFlow.published_at = pubAt;
+    } else {
+      await sql`
+        UPDATE drip_flows
+        SET draft_graph_json = ${snapshotJson}::jsonb
+        WHERE id = ${flowId}
+      `;
+      currentFlow.draft_graph_json = snapshot;
+    }
+  }
+
+  return updatedFlows;
 }
 
 export async function pgDeleteStep(
@@ -1473,11 +1520,38 @@ export async function pgCancelPendingQueueForAppointment(
 ): Promise<void> {
   await ensurePgSchema();
   const sql = getSql();
-  await sql`
-    UPDATE whatsapp_queue
-    SET status = 'cancelled'
-    WHERE appointment_id = ${appointmentId} AND status = 'pending'
-  `;
+  await Promise.all([
+    sql`
+      UPDATE whatsapp_queue
+      SET status = 'cancelled'
+      WHERE appointment_id = ${appointmentId} AND status = 'pending'
+    `,
+    sql`
+      UPDATE patient_flow_sessions
+      SET status = 'CANCELLED', updated_at = ${new Date().toISOString()}
+      WHERE appointment_id = ${appointmentId} AND status = 'WAITING_REPLY'
+    `,
+  ]);
+}
+
+export async function pgCancelPendingQueueByPhone(
+  rawPhone: string
+): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const phone = normalizeWhatsAppPhone(rawPhone);
+  await Promise.all([
+    sql`
+      UPDATE whatsapp_queue
+      SET status = 'cancelled'
+      WHERE phone = ${phone} AND status = 'pending'
+    `,
+    sql`
+      UPDATE patient_flow_sessions
+      SET status = 'CANCELLED', updated_at = ${new Date().toISOString()}
+      WHERE patient_phone = ${phone} AND status = 'WAITING_REPLY'
+    `,
+  ]);
 }
 
 export async function pgUpsertQueueItem(

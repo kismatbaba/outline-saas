@@ -172,6 +172,7 @@ export async function PUT(
     enabled?: boolean;
     menuShortcuts?: MenuShortcutItem[];
     steps?: Partial<DbDripStep>[];
+    publish?: boolean;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -210,6 +211,7 @@ export async function PUT(
         enabled: body.enabled,
         menuShortcuts: body.menuShortcuts,
         steps: body.steps,
+        publish: body.publish,
       },
       ws.id
     );
@@ -240,7 +242,9 @@ export async function PUT(
       action: "FLOW_UPDATED",
       entityType: "FLOW",
       entityId: afterFlow?.id ?? key,
-      summary: `Updated ${afterFlow?.name ?? key} — ${diffText}`,
+      summary: body.publish
+        ? `Published ${afterFlow?.name ?? key} live (${diffText})`
+        : `Updated ${afterFlow?.name ?? key} — ${diffText}`,
       metadata: {
         before: beforeFlow
           ? {

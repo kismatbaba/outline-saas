@@ -11,6 +11,7 @@ import {
 } from "@/lib/server-db";
 import {
   hasPostgres,
+  pgCancelPendingQueueByPhone,
   pgFindLatestAppointmentByPhone,
   pgGetDoctorAlertPhone,
   pgGetFlowsWithStats,
@@ -249,11 +250,39 @@ export async function POST(request: NextRequest) {
             const optIn = upperReply === "START";
             if (usePg) {
               await pgUpdatePatientDripOptIn(normalizedSender, optIn);
+              if (!optIn) {
+                await pgCancelPendingQueueByPhone(normalizedSender);
+              }
             } else {
               const pId = db.patientsByPhone.get(normalizedSender);
               if (pId && db.patients.has(pId)) {
                 const p = db.patients.get(pId)!;
                 db.patients.set(pId, { ...p, drip_opt_in: optIn });
+              }
+              if (!optIn) {
+                for (const [qId, qItem] of db.whatsappQueue.entries()) {
+                  if (
+                    qItem.phone === normalizedSender &&
+                    qItem.status === "pending"
+                  ) {
+                    db.whatsappQueue.set(qId, {
+                      ...qItem,
+                      status: "cancelled",
+                    });
+                  }
+                }
+                for (const [sId, sess] of db.patientFlowSessions.entries()) {
+                  if (
+                    sess.patient_phone === normalizedSender &&
+                    sess.status === "WAITING_REPLY"
+                  ) {
+                    db.patientFlowSessions.set(sId, {
+                      ...sess,
+                      status: "COMPLETED",
+                      updated_at: new Date().toISOString(),
+                    });
+                  }
+                }
               }
             }
           }
@@ -370,14 +399,22 @@ export async function POST(request: NextRequest) {
                   process.env.DOCTOR_ALERT_PHONE ||
                   "919893130360";
 
-              const context: Record<VariableFieldKey, string> = {
+              const context: Record<string, string> = {
+                "lead.name": patientRecord.name,
+                "lead.phone": `+${patientRecord.phone}`,
+                "lead.email": patientRecord.email,
+                "lead.service": "",
+                "appointment.date": appointmentRecord.appointment_date,
+                "appointment.slot": appointmentRecord.slot_time,
+                "status.label": "",
+                "workspace.name": "Outline",
                 patient_name: patientRecord.name,
                 patient_phone: `+${patientRecord.phone}`,
                 patient_email: patientRecord.email,
                 appointment_date: appointmentRecord.appointment_date,
                 slot_time: appointmentRecord.slot_time,
-                clinic_name: "Bhatnagar Multispeciality Dental Clinic, Indore",
-                doctor_name: "Dr. Nikita Bhatnagar",
+                clinic_name: "Outline",
+                doctor_name: "Workspace Owner",
                 referral_code: patientRecord.referral_code,
               };
 
@@ -518,14 +555,22 @@ export async function POST(request: NextRequest) {
                   process.env.DOCTOR_ALERT_PHONE ||
                   "919893130360";
 
-              const context: Record<VariableFieldKey, string> = {
+              const context: Record<string, string> = {
+                "lead.name": patientRecord.name,
+                "lead.phone": `+${patientRecord.phone}`,
+                "lead.email": patientRecord.email,
+                "lead.service": "",
+                "appointment.date": appointmentRecord.appointment_date,
+                "appointment.slot": appointmentRecord.slot_time,
+                "status.label": "",
+                "workspace.name": "Outline",
                 patient_name: patientRecord.name,
                 patient_phone: `+${patientRecord.phone}`,
                 patient_email: patientRecord.email,
                 appointment_date: appointmentRecord.appointment_date,
                 slot_time: appointmentRecord.slot_time,
-                clinic_name: "Bhatnagar Multispeciality Dental Clinic, Indore",
-                doctor_name: "Dr. Nikita Bhatnagar",
+                clinic_name: "Outline",
+                doctor_name: "Workspace Owner",
                 referral_code: patientRecord.referral_code,
               };
 

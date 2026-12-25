@@ -273,7 +273,16 @@ export type VariableFieldKey =
   | "slot_time"
   | "clinic_name"
   | "doctor_name"
-  | "referral_code";
+  | "referral_code"
+  | "lead.name"
+  | "lead.phone"
+  | "lead.email"
+  | "lead.service"
+  | "appointment.date"
+  | "appointment.slot"
+  | "status.label"
+  | "workspace.name"
+  | (string & {});
 
 export type DripStepNodeType =
   | "TRIGGER"
@@ -333,6 +342,15 @@ export interface FlowEdgeConfig {
   } | null;
 }
 
+export interface FlowGraphSnapshot {
+  trigger_event?: DripTriggerEvent;
+  trigger_config?: TriggerConfig;
+  trigger_x?: number | null;
+  trigger_y?: number | null;
+  flow_edges?: FlowEdgeConfig[];
+  steps?: DbDripStep[];
+}
+
 export interface DbDripFlow {
   id: string;
   workspace_id?: string;
@@ -341,6 +359,9 @@ export interface DbDripFlow {
   trigger_x?: number | null;
   trigger_y?: number | null;
   flow_edges?: FlowEdgeConfig[];
+  draft_graph_json?: FlowGraphSnapshot | null;
+  published_graph_json?: FlowGraphSnapshot | null;
+  published_at?: string | null;
   flow_type?: FlowCategoryType;
   name: string;
   description?: string | null;
@@ -573,10 +594,17 @@ export function computeStepDelayMs(
 
 export function resolveStepParams(
   mappings: Record<string, VariableFieldKey>,
-  context: Record<VariableFieldKey, string>
+  context: Record<string, string>
 ): string[] {
   const keys = Object.keys(mappings).sort((a, b) => Number(a) - Number(b));
-  return keys.map((k) => context[mappings[k]] ?? "");
+  return keys.map((k) => {
+    const raw = String(mappings[k] ?? "");
+    if (raw.startsWith("static:")) {
+      return raw.slice("static:".length).trim() || "—";
+    }
+    const val = context[raw]?.trim();
+    return val || "—";
+  });
 }
 
 export function normalizeTriggerEvent(

@@ -74,12 +74,18 @@ export async function PATCH(
     );
   }
 
-  // Cancel pending pre-visit reminders on terminal statuses
+  // Cancel pending pre-visit reminders & active drip sessions on terminal statuses
+  const upperStatus = newStatus.toUpperCase();
   if (
-    newStatus === "NO_SHOW" ||
-    newStatus === "CANCELLED" ||
-    newStatus === "VISITED_PURCHASED" ||
-    newStatus === "VISITED_NO_PURCHASE"
+    upperStatus === "NO_SHOW" ||
+    upperStatus === "CANCELLED" ||
+    upperStatus === "VISITED_PURCHASED" ||
+    upperStatus === "VISITED_NO_PURCHASE" ||
+    upperStatus === "COMPLETED" ||
+    upperStatus === "CONVERTED" ||
+    upperStatus === "LOST" ||
+    upperStatus === "CLOSED" ||
+    upperStatus === "DO_NOT_DISTURB"
   ) {
     await pgCancelPendingQueueForAppointment(id);
   }

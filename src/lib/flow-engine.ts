@@ -90,6 +90,30 @@ async function saveFlowSession(session: PatientFlowSession): Promise<void> {
   }
 }
 
+function resolveRuntimeFlow(flow: DbDripFlow): DbDripFlow {
+  if (flow.published_graph_json) {
+    const pub = flow.published_graph_json;
+    return {
+      ...flow,
+      trigger_event: pub.trigger_event ?? flow.trigger_event,
+      trigger_config: pub.trigger_config ?? flow.trigger_config,
+      flow_edges: pub.flow_edges ?? flow.flow_edges,
+      steps: Array.isArray(pub.steps) ? pub.steps : flow.steps,
+    };
+  }
+  if (flow.draft_graph_json && flow.enabled) {
+    const draft = flow.draft_graph_json;
+    return {
+      ...flow,
+      trigger_event: draft.trigger_event ?? flow.trigger_event,
+      trigger_config: draft.trigger_config ?? flow.trigger_config,
+      flow_edges: draft.flow_edges ?? flow.flow_edges,
+      steps: Array.isArray(draft.steps) ? draft.steps : flow.steps,
+    };
+  }
+  return flow;
+}
+
 function getEffectiveEdges(flow: DbDripFlow): FlowEdgeConfig[] {
   if (Array.isArray(flow.flow_edges) && flow.flow_edges.length > 0) {
     return flow.flow_edges;
@@ -323,13 +347,22 @@ async function executeNodeRecursive(params: {
         } as Record<string, VariableFieldKey>);
 
   const templateParams = resolveStepParams(mappings, {
+    "lead.name": patient.name,
+    "lead.phone": `+${patient.phone}`,
+    "lead.email": patient.email,
+    "lead.service":
+      appointment?.treatment_reason || appointment?.service_name || "",
+    "appointment.date": appointment?.appointment_date ?? "",
+    "appointment.slot": appointment?.slot_time ?? "",
+    "status.label": appointment?.status ?? "",
+    "workspace.name": "Outline",
     patient_name: patient.name,
     patient_phone: `+${patient.phone}`,
     patient_email: patient.email,
     appointment_date: appointment?.appointment_date ?? "",
     slot_time: appointment?.slot_time ?? "",
-    clinic_name: "Bhatnagar Multispeciality Dental Clinic, Indore",
-    doctor_name: "Dr. Nikita Bhatnagar",
+    clinic_name: "Outline",
+    doctor_name: "Workspace Owner",
     referral_code: patient.referral_code,
   });
 
@@ -448,7 +481,8 @@ export async function emitEvent(
     (context.payload?.workspaceId as string | undefined) ||
     null;
 
-  for (const flow of flows) {
+  for (const rawFlow of flows) {
+    const flow = resolveRuntimeFlow(rawFlow);
     if (
       targetWorkspaceId &&
       flow.workspace_id &&
@@ -567,8 +601,9 @@ export async function handleChoiceReply(params: {
   const flows = usePg
     ? await pgGetFlowsWithStats()
     : Array.from(db.dripFlows.values());
-  const flow = flows.find((f) => f.id === session!.flow_id);
-  if (!flow) return { matched: false, queued: [] };
+  const rawFlow = flows.find((f) => f.id === session!.flow_id);
+  if (!rawFlow) return { matched: false, queued: [] };
+  const flow = resolveRuntimeFlow(rawFlow);
 
   const edges = getEffectiveEdges(flow);
   const branchEdges = edges.filter(
