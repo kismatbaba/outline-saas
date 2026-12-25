@@ -58,6 +58,7 @@ function parseMetaComponents(components?: MetaComponent[]) {
 
 function buildMetaComponents(input: {
   header?: string;
+  headerSample?: string;
   body: string;
   footer?: string;
   samples?: string[];
@@ -65,11 +66,15 @@ function buildMetaComponents(input: {
 }): Record<string, unknown>[] {
   const components: Record<string, unknown>[] = [];
   if (input.header?.trim()) {
-    components.push({
+    const headerComp: Record<string, unknown> = {
       type: "HEADER",
       format: "TEXT",
       text: input.header.trim(),
-    });
+    };
+    if (/\{\{1\}\}/.test(input.header) && input.headerSample?.trim()) {
+      headerComp.example = { header_text: [input.headerSample.trim()] };
+    }
+    components.push(headerComp);
   }
   const bodyComp: Record<string, unknown> = {
     type: "BODY",
@@ -191,6 +196,7 @@ export async function POST(
     category?: "UTILITY" | "MARKETING" | "AUTHENTICATION";
     language?: string;
     header?: string;
+    headerSample?: string;
     body?: string;
     footer?: string;
     samples?: string[];
@@ -313,15 +319,10 @@ export async function POST(
         { status: 400 }
       );
     }
-    if (body.header && /\{\{.*?\}\}/.test(body.header)) {
-      return NextResponse.json(
-        { error: "Plain-text header cannot contain variables." },
-        { status: 400 }
-      );
-    }
 
     const components = buildMetaComponents({
       header: body.header,
+      headerSample: body.headerSample,
       body: bodyText,
       footer: body.footer,
       samples: body.samples,
@@ -420,6 +421,7 @@ export async function PUT(
     category?: "UTILITY" | "MARKETING" | "AUTHENTICATION";
     language?: string;
     header?: string;
+    headerSample?: string;
     body?: string;
     footer?: string;
     samples?: string[];
@@ -454,6 +456,7 @@ export async function PUT(
 
     const components = buildMetaComponents({
       header: body.header,
+      headerSample: body.headerSample,
       body: bodyText,
       footer: body.footer,
       samples: body.samples,

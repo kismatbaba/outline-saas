@@ -271,6 +271,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [tplBody, setTplBody] = useState("");
   const [tplFooter, setTplFooter] = useState("");
   const [tplButtons, setTplButtons] = useState<WorkspaceTemplateButton[]>([]);
+  const [tplBodySamples, setTplBodySamples] = useState<Record<number, string>>(
+    {}
+  );
+  const [tplHeaderSample, setTplHeaderSample] = useState("");
+  const tplBodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [submittingTemplate, setSubmittingTemplate] = useState(false);
   const [selectedFlowId, setSelectedFlowId] = useState<string>(
     cached?.wsFlows[0]?.id ?? ""
@@ -834,7 +839,9 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     setTplCategory("UTILITY");
     setTplLanguage("en");
     setTplHeader("");
+    setTplHeaderSample("");
     setTplBody("");
+    setTplBodySamples({});
     setTplFooter("");
     setTplButtons([]);
     setTemplateModalOpen(true);
@@ -846,7 +853,9 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     setTplCategory(tpl.category);
     setTplLanguage(tpl.language);
     setTplHeader(tpl.header_text ?? "");
+    setTplHeaderSample("");
     setTplBody(tpl.body_text ?? "");
+    setTplBodySamples({});
     setTplFooter(tpl.footer_text ?? "");
     setTplButtons(tpl.buttons ?? []);
     setTemplateModalOpen(true);
@@ -857,6 +866,25 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     setSubmittingTemplate(true);
     try {
       const isEdit = Boolean(editingMetaTemplateId);
+      const bodyVarNums = Array.from(
+        new Set(
+          Array.from(tplBody.matchAll(/\{\{(\d+)\}\}/g)).map((m) =>
+            Number(m[1])
+          )
+        )
+      ).sort((a, b) => a - b);
+      const samples =
+        bodyVarNums.length > 0
+          ? bodyVarNums.map(
+              (n) =>
+                (tplBodySamples[n] ?? "").trim() ||
+                (n === 1 ? "Rahul" : n === 2 ? "Riva" : `Sample ${n}`)
+            )
+          : undefined;
+      const headerSample = /\{\{1\}\}/.test(tplHeader)
+        ? tplHeaderSample.trim() || "Sample"
+        : undefined;
+
       const res = await fetch(
         `/api/super-admin/workspaces/${encodeURIComponent(slug)}/templates`,
         {
@@ -869,7 +897,9 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
             category: tplCategory,
             language: tplLanguage.trim() || "en",
             header: tplHeader.trim() || undefined,
+            headerSample,
             body: tplBody.trim(),
+            samples,
             footer: tplFooter.trim() || undefined,
             buttons: tplButtons.filter((b) => b.text.trim()),
           }),
@@ -3189,32 +3219,170 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block font-medium text-[#6B7280] mb-1">
-                        Header (Optional plain text)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Appointment Reminder"
-                        value={tplHeader}
-                        onChange={(e) => setTplHeader(e.target.value)}
-                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
-                      />
-                    </div>
+                    {(() => {
+                      const bodyVarNums = Array.from(
+                        new Set(
+                          Array.from(tplBody.matchAll(/\{\{(\d+)\}\}/g)).map(
+                            (m) => Number(m[1])
+                          )
+                        )
+                      ).sort((a, b) => a - b);
+                      const hasHeaderVar = /\{\{1\}\}/.test(tplHeader);
+                      const isOutOfSequence =
+                        bodyVarNums.length > 0 &&
+                        bodyVarNums.some((num, idx) => num !== idx + 1);
 
-                    <div>
-                      <label className="block font-medium text-[#6B7280] mb-1">
-                        Body (use {"{{1}}"}, {"{{2}}"} for variables)
-                      </label>
-                      <textarea
-                        required
-                        rows={5}
-                        placeholder="Hi {{1}}, your appointment at {{2}} is confirmed."
-                        value={tplBody}
-                        onChange={(e) => setTplBody(e.target.value)}
-                        className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs leading-relaxed"
-                      />
-                    </div>
+                      const insertBodyVariable = () => {
+                        const nextNum =
+                          bodyVarNums.length > 0
+                            ? Math.max(...bodyVarNums) + 1
+                            : 1;
+                        const token = `{{${nextNum}}}`;
+                        const el = tplBodyTextareaRef.current;
+                        if (el) {
+                          const start = el.selectionStart ?? tplBody.length;
+                          const end = el.selectionEnd ?? tplBody.length;
+                          const updated =
+                            tplBody.slice(0, start) +
+                            token +
+                            tplBody.slice(end);
+                          setTplBody(updated);
+                          requestAnimationFrame(() => {
+                            el.focus();
+                            const caret = start + token.length;
+                            el.setSelectionRange(caret, caret);
+                          });
+                        } else {
+                          setTplBody((prev) =>
+                            prev ? `${prev} ${token}` : token
+                          );
+                        }
+                      };
+
+                      return (
+                        <>
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="font-medium text-[#6B7280]">
+                                Header (Optional plain text)
+                              </label>
+                              {!hasHeaderVar && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTplHeader((prev) =>
+                                      prev ? `${prev} {{1}}` : "{{1}}"
+                                    )
+                                  }
+                                  className="text-[11px] font-medium text-[#6E56CF] hover:underline cursor-pointer"
+                                >
+                                  + Add {"{{1}}"}
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="text"
+                              placeholder="e.g. Appointment Reminder"
+                              value={tplHeader}
+                              onChange={(e) => setTplHeader(e.target.value)}
+                              className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs"
+                            />
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="font-medium text-[#6B7280]">
+                                Body (use {"{{1}}"}, {"{{2}}"} for variables)
+                              </label>
+                              <button
+                                type="button"
+                                onClick={insertBodyVariable}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E56CF] hover:text-[#5E46BE] cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                Add variable
+                              </button>
+                            </div>
+                            <textarea
+                              ref={tplBodyTextareaRef}
+                              required
+                              rows={5}
+                              placeholder="Hi {{1}}, your appointment at {{2}} is confirmed."
+                              value={tplBody}
+                              onChange={(e) => setTplBody(e.target.value)}
+                              className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs leading-relaxed"
+                            />
+                            {isOutOfSequence && (
+                              <p className="mt-1.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-1.5 text-[11px] text-[#B45309]">
+                                Variables should be sequential starting from{" "}
+                                <code className="font-mono">{"{{1}}"}</code>{" "}
+                                (e.g. <code className="font-mono">{"{{1}}"}</code>
+                                , <code className="font-mono">{"{{2}}"}</code>)
+                                for Meta approval.
+                              </p>
+                            )}
+                          </div>
+
+                          {(bodyVarNums.length > 0 || hasHeaderVar) && (
+                            <div className="rounded-xl bg-[#F9FAFB] border border-[#EAECF0] p-3 space-y-2.5">
+                              <div>
+                                <p className="text-[11px] font-semibold text-[#18181B]">
+                                  Variable samples
+                                </p>
+                                <p className="text-[10px] text-[#6B7280]">
+                                  Meta requires sample values for review. They
+                                  also preview live on the right.
+                                </p>
+                              </div>
+                              {hasHeaderVar && (
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-1 rounded-md bg-[#F3F0FF] text-[#6E56CF] font-mono text-[11px] shrink-0">
+                                    Header {"{{1}}"}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. Dental Clinic"
+                                    value={tplHeaderSample}
+                                    onChange={(e) =>
+                                      setTplHeaderSample(e.target.value)
+                                    }
+                                    className="flex-1 rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs"
+                                  />
+                                </div>
+                              )}
+                              {bodyVarNums.map((num) => (
+                                <div
+                                  key={num}
+                                  className="flex items-center gap-2"
+                                >
+                                  <span className="px-2 py-1 rounded-md bg-[#F3F0FF] text-[#6E56CF] font-mono text-[11px] shrink-0">
+                                    {`{{${num}}}`}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    placeholder={
+                                      num === 1
+                                        ? "e.g. Rahul"
+                                        : num === 2
+                                          ? "e.g. Riva"
+                                          : `e.g. Sample ${num}`
+                                    }
+                                    value={tplBodySamples[num] ?? ""}
+                                    onChange={(e) =>
+                                      setTplBodySamples((prev) => ({
+                                        ...prev,
+                                        [num]: e.target.value,
+                                      }))
+                                    }
+                                    className="flex-1 rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
 
                     <div>
                       <label className="block font-medium text-[#6B7280] mb-1">
@@ -3357,7 +3525,29 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                           >
                             {tplHeader.trim() && (
                               <p className="text-[13px] font-semibold text-[#111b21] mb-1 leading-snug">
-                                {tplHeader.trim()}
+                                {tplHeader
+                                  .trim()
+                                  .split(/(\{\{1\}\})/g)
+                                  .map((part, idx) =>
+                                    part === "{{1}}" ? (
+                                      tplHeaderSample.trim() ? (
+                                        <span key={idx}>
+                                          {tplHeaderSample.trim()}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          key={idx}
+                                          className="inline-block px-1 py-0.2 rounded bg-[#EDE9FE] text-[#6E56CF] font-mono text-[11px] font-semibold mx-0.5"
+                                        >
+                                          {part}
+                                        </span>
+                                      )
+                                    ) : (
+                                      <React.Fragment key={idx}>
+                                        {part}
+                                      </React.Fragment>
+                                    )
+                                  )}
                               </p>
                             )}
 
@@ -3367,20 +3557,37 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                 "Hi {{1}}, your appointment at {{2}} is confirmed."
                               )
                                 .split(/(\{\{\d+\}\})/g)
-                                .map((part, idx) =>
-                                  /^\{\{\d+\}\}$/.test(part) ? (
+                                .map((part, idx) => {
+                                  const match = part.match(/^\{\{(\d+)\}\}$/);
+                                  if (!match) {
+                                    return (
+                                      <React.Fragment key={idx}>
+                                        {part}
+                                      </React.Fragment>
+                                    );
+                                  }
+                                  const varNum = Number(match[1]);
+                                  const sampleVal =
+                                    tplBodySamples[varNum]?.trim();
+                                  if (sampleVal) {
+                                    return (
+                                      <span
+                                        key={idx}
+                                        className="font-medium text-[#111b21]"
+                                      >
+                                        {sampleVal}
+                                      </span>
+                                    );
+                                  }
+                                  return (
                                     <span
                                       key={idx}
                                       className="inline-block px-1 py-0.2 rounded bg-[#EDE9FE] text-[#6E56CF] font-mono text-[11px] font-semibold mx-0.5"
                                     >
                                       {part}
                                     </span>
-                                  ) : (
-                                    <React.Fragment key={idx}>
-                                      {part}
-                                    </React.Fragment>
-                                  )
-                                )}
+                                  );
+                                })}
                             </p>
 
                             <div className="flex items-end justify-between gap-2 mt-1.5">
