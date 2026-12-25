@@ -325,6 +325,12 @@ export interface FlowEdgeConfig {
   branch_key?: string | null;
   branch_label?: string | null;
   trigger_type?: TriggerType | null;
+  triggerType?: TriggerType | null;
+  delay?: {
+    value: number;
+    unit: "minutes" | "hours" | "days";
+    mode: TimingMode;
+  } | null;
 }
 
 export interface DbDripFlow {

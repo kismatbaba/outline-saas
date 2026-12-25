@@ -188,6 +188,24 @@ export async function ensurePgSchema(): Promise<void> {
         CREATE UNIQUE INDEX IF NOT EXISTS appt_statuses_ws_key_idx
         ON appointment_statuses (COALESCE(workspace_id, '__global__'), key)
       `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS workspace_hidden_statuses (
+          workspace_id TEXT NOT NULL,
+          status_key TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (workspace_id, status_key)
+        )
+      `;
+      // Remove any duplicate workspace-scoped system rows that mirror global system statuses
+      await sql`
+        DELETE FROM appointment_statuses a
+        WHERE a.workspace_id IS NOT NULL
+          AND a.is_system = true
+          AND EXISTS (
+            SELECT 1 FROM appointment_statuses g
+            WHERE g.workspace_id IS NULL AND g.key = a.key
+          )
+      `;
 
       await sql`
         CREATE TABLE IF NOT EXISTS appointment_status_logs (
@@ -2158,8 +2176,12 @@ export async function pgListAppointmentStatuses(
                  s.description, s.is_system, s.sort_order, s.created_at
           FROM appointment_statuses s
           LEFT JOIN workspaces w ON w.id = s.workspace_id
-          WHERE s.workspace_id IS NULL OR s.workspace_id = ${workspaceId}
-          ORDER BY s.sort_order ASC, s.created_at ASC
+          WHERE (s.workspace_id IS NULL OR s.workspace_id = ${workspaceId})
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_hidden_statuses h
+              WHERE h.workspace_id = ${workspaceId} AND h.status_key = s.key
+            )
+          ORDER BY s.sort_order ASC, CASE WHEN s.workspace_id IS NOT NULL THEN 0 ELSE 1 END, s.created_at ASC
         `
       : await sql`
           SELECT s.id, s.workspace_id, w.name AS workspace_name, s.key, s.label, s.color,
@@ -2168,7 +2190,8 @@ export async function pgListAppointmentStatuses(
           LEFT JOIN workspaces w ON w.id = s.workspace_id
           ORDER BY s.sort_order ASC, s.created_at ASC
         `;
-  return rows.map((r) => ({
+
+  const mapped = rows.map((r) => ({
     id: r.id as string,
     workspace_id: (r.workspace_id as string | null) ?? null,
     workspace_name: (r.workspace_name as string | null) ?? null,
@@ -2180,6 +2203,19 @@ export async function pgListAppointmentStatuses(
     sort_order: Number(r.sort_order ?? 10),
     created_at: r.created_at as string,
   }));
+
+  if (workspaceId && workspaceId !== "all") {
+    const byKey = new Map<string, AppointmentStatusItem>();
+    for (const item of mapped) {
+      const existing = byKey.get(item.key);
+      if (!existing || (item.workspace_id && !existing.workspace_id)) {
+        byKey.set(item.key, item);
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
+  return mapped;
 }
 
 export async function pgCreateAppointmentStatus(input: {
@@ -2214,10 +2250,39 @@ export async function pgCreateAppointmentStatus(input: {
   };
 }
 
-export async function pgDeleteAppointmentStatus(id: string): Promise<void> {
+export async function pgDeleteAppointmentStatus(
+  id: string,
+  workspaceId?: string | null
+): Promise<void> {
   await ensurePgSchema();
   const sql = getSql();
-  await sql`DELETE FROM appointment_statuses WHERE id = ${id} AND is_system = false`;
+  const rows = await sql`
+    SELECT id, workspace_id, key, is_system
+    FROM appointment_statuses
+    WHERE id = ${id}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return;
+
+  const row = rows[0];
+  const rowWsId = (row.workspace_id as string | null) ?? null;
+  const statusKey = row.key as string;
+  const now = new Date().toISOString();
+
+  if (rowWsId) {
+    await sql`DELETE FROM appointment_statuses WHERE id = ${id}`;
+  }
+
+  const targetWsId = workspaceId && workspaceId !== "all" ? workspaceId : rowWsId;
+  if (targetWsId && (Boolean(row.is_system) || rowWsId === null)) {
+    await sql`
+      INSERT INTO workspace_hidden_statuses (workspace_id, status_key, created_at)
+      VALUES (${targetWsId}, ${statusKey}, ${now})
+      ON CONFLICT (workspace_id, status_key) DO NOTHING
+    `;
+  } else if (!rowWsId && !targetWsId) {
+    await sql`DELETE FROM appointment_statuses WHERE id = ${id}`;
+  }
 }
 
 export async function pgGetSuperAdminOverview() {
@@ -2683,16 +2748,7 @@ export async function pgCreateWorkspaceProvisioning(input: {
     )
   `;
 
-  // Seed starter default statuses scoped to this workspace if needed (system statuses also apply globally)
-  for (let i = 0; i < SYSTEM_APPOINTMENT_STATUSES.length; i++) {
-    const st = SYSTEM_APPOINTMENT_STATUSES[i];
-    const stId = `st_${workspaceId}_${st.key.toLowerCase()}`;
-    await sql`
-      INSERT INTO appointment_statuses (id, workspace_id, key, label, color, description, is_system, sort_order, created_at)
-      VALUES (${stId}, ${workspaceId}, ${st.key}, ${st.label}, ${st.color}, ${st.description ?? null}, true, ${st.sort_order ?? i + 1}, ${now})
-      ON CONFLICT DO NOTHING
-    `;
-  }
+  // Global system statuses in appointment_statuses (workspace_id IS NULL) already apply to all workspaces.
 
   const hasWaba = Boolean(
     wabaId ||

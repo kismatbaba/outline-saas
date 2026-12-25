@@ -92,6 +92,12 @@ export interface CanvasEdgeConfig {
   branch_key?: string | null;
   branch_label?: string | null;
   trigger_type?: "EVENT" | "TIME" | "OPTION_REPLY" | null;
+  triggerType?: "EVENT" | "TIME" | "OPTION_REPLY" | null;
+  delay?: {
+    value: number;
+    unit: "minutes" | "hours" | "days";
+    mode?: string;
+  } | null;
 }
 
 export interface CanvasFlow {
@@ -401,12 +407,12 @@ function MiroStepCardNode({ data, selected }: NodeProps<Node<StepNodeData>>) {
           ) : isDoctor ? (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-purple-700">
               <Stethoscope className="w-3 h-3" />
-              Alert · {doctorPhone}
+              Doctor Alert · {doctorPhone}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700">
               <User className="w-3 h-3" />
-              Customer Message
+              Patient Message
             </span>
           )}
 
@@ -434,7 +440,7 @@ function MiroStepCardNode({ data, selected }: NodeProps<Node<StepNodeData>>) {
             <p className="text-xs font-mono font-semibold text-[#0F172A] truncate">
               {step.template_name ||
                 step.prompt_text ||
-                "Select template or prompt..."}
+                "Select WhatsApp template…"}
             </p>
 
             <div className="flex items-center justify-between gap-2 text-[10px] text-[#64748B]">
@@ -522,36 +528,82 @@ export function computeAutoLayoutPositions(flow: CanvasFlow): {
   trigger: { x: number; y: number };
   steps: Record<string, { x: number; y: number }>;
 } {
-  // Horizontal + orthogonal Miro branching: Trigger on left, Patient track right, Doctor track down-right
-  const trigger = { x: 80, y: 180 };
+  // Strict left-to-right column layout:
+  // Col 0: Event Trigger
+  // Col 1: Immediate parallel messages triggered by Event (stacked evenly)
+  // Col 2+: Time-delayed follow-ups & Option A / Option B branch targets
+  const trigger = { x: 80, y: 200 };
   const steps: Record<string, { x: number; y: number }> = {};
+  const edges =
+    flow.flow_edges && flow.flow_edges.length > 0
+      ? flow.flow_edges
+      : buildDefaultEdges(flow);
 
-  const patientTop = flow.steps.filter(
-    (s) => !s.parent_step_id && s.recipient_type !== "DOCTOR"
-  );
-  const doctorTop = flow.steps.filter(
-    (s) => !s.parent_step_id && s.recipient_type === "DOCTOR"
-  );
+  const colMap = new Map<string, number>();
+  colMap.set("trigger", 0);
 
-  patientTop.forEach((s, idx) => {
-    steps[s.id] = { x: 420 + idx * 320, y: 120 };
-  });
-  doctorTop.forEach((s, idx) => {
-    steps[s.id] = { x: 420 + idx * 320, y: 310 };
-  });
+  const outgoing = new Map<string, CanvasEdgeConfig[]>();
+  for (const e of edges) {
+    const list = outgoing.get(e.source) ?? [];
+    list.push(e);
+    outgoing.set(e.source, list);
+  }
 
-  const children = flow.steps.filter((s) => Boolean(s.parent_step_id));
-  children.forEach((child, idx) => {
-    const parentPos = (child.parent_step_id && steps[child.parent_step_id]) || {
-      x: 420,
-      y: 120,
-    };
-    const isB = child.branch_key === "B";
-    steps[child.id] = {
-      x: parentPos.x + (isB ? 160 : -140),
-      y: parentPos.y + 170 + Math.floor(idx / 2) * 140,
-    };
-  });
+  // Topological longest-path column assignment (with cycle guard)
+  const queue: Array<{ id: string; path: Set<string> }> = [
+    { id: "trigger", path: new Set(["trigger"]) },
+  ];
+  while (queue.length > 0) {
+    const { id: curr, path } = queue.shift()!;
+    const currCol = colMap.get(curr) ?? 0;
+    const outs = [...(outgoing.get(curr) ?? [])].sort((a, b) =>
+      (a.branch_key ?? "").localeCompare(b.branch_key ?? "")
+    );
+    for (const edge of outs) {
+      if (path.has(edge.target)) continue; // prevent backward cycles
+      const nextCol = currCol + 1;
+      const prevCol = colMap.get(edge.target);
+      if (prevCol === undefined || nextCol > prevCol) {
+        colMap.set(edge.target, nextCol);
+      }
+      const nextPath = new Set(path);
+      nextPath.add(edge.target);
+      queue.push({ id: edge.target, path: nextPath });
+    }
+  }
+
+  // Any disconnected steps go into column 1
+  for (const s of flow.steps) {
+    if (!colMap.has(s.id)) {
+      colMap.set(s.id, 1);
+    }
+  }
+
+  const byCol = new Map<number, CanvasStep[]>();
+  for (const s of flow.steps) {
+    const c = colMap.get(s.id) ?? 1;
+    const list = byCol.get(c) ?? [];
+    list.push(s);
+    byCol.set(c, list);
+  }
+
+  const X_SPACING = 340;
+  const Y_SPACING = 175;
+  for (const [col, colSteps] of byCol.entries()) {
+    colSteps.sort((a, b) => {
+      const bk = (a.branch_key ?? "").localeCompare(b.branch_key ?? "");
+      if (bk !== 0) return bk;
+      return a.step_order - b.step_order;
+    });
+    const totalHeight = (colSteps.length - 1) * Y_SPACING;
+    const startY = trigger.y - totalHeight / 2;
+    colSteps.forEach((s, idx) => {
+      steps[s.id] = {
+        x: Math.round(trigger.x + col * X_SPACING),
+        y: Math.round(Math.max(40, startY + idx * Y_SPACING)),
+      };
+    });
+  }
 
   return { trigger, steps };
 }
@@ -559,10 +611,10 @@ export function computeAutoLayoutPositions(flow: CanvasFlow): {
 function buildDefaultEdges(flow: CanvasFlow): CanvasEdgeConfig[] {
   const edges: CanvasEdgeConfig[] = [];
   const patientTop = flow.steps.filter(
-    (s) => !s.parent_step_id && s.recipient_type !== "DOCTOR"
+    (s) => !s.parent_step_id && s.recipient_type !== "DOCTOR" && s.recipient_type !== "ALERT"
   );
   const doctorTop = flow.steps.filter(
-    (s) => !s.parent_step_id && s.recipient_type === "DOCTOR"
+    (s) => !s.parent_step_id && (s.recipient_type === "DOCTOR" || s.recipient_type === "ALERT")
   );
 
   if (patientTop[0]) {
@@ -588,7 +640,7 @@ function buildDefaultEdges(flow: CanvasFlow): CanvasEdgeConfig[] {
     edges.push({
       id: `e_trigger_${doctorTop[0].id}`,
       source: "trigger",
-      sourceHandle: "bottom",
+      sourceHandle: "right",
       target: doctorTop[0].id,
       targetHandle: "left",
     });
@@ -864,45 +916,66 @@ function FlowCanvasInner({
   ]);
 
   const computedEdges = useMemo<Edge[]>(() => {
+    const stepById = new Map(flow.steps.map((s) => [s.id, s]));
     const validIds = new Set(["trigger", ...flow.steps.map((s) => s.id)]);
     return rawEdges
       .filter((e) => validIds.has(e.source) && validIds.has(e.target))
       .map((e) => {
-        const edgeLabel = e.branch_key
-          ? `${e.branch_key} · ${(e.branch_label || `Option ${e.branch_key}`).replace(/^Option [A-Z0-9]+:\s*/i, "")}`
-          : undefined;
+        const targetStep = stepById.get(e.target);
+        let edgeLabel: string;
+        if (e.branch_key) {
+          const clean = (e.branch_label || `Option ${e.branch_key}`).trim();
+          edgeLabel = /^option\s/i.test(clean)
+            ? `${clean} reply`
+            : `Option ${e.branch_key} · ${clean}`;
+        } else if (targetStep?.node_type === "END") {
+          edgeLabel = "End Flow";
+        } else if (targetStep?.timing_mode === "BEFORE_APPOINTMENT") {
+          edgeLabel = `T-${targetStep.delay_value} ${targetStep.delay_unit}`;
+        } else if (
+          targetStep &&
+          (targetStep.delay_value > 0 ||
+            targetStep.timing_mode === "DELAY_AFTER_TRIGGER" ||
+            targetStep.timing_mode === "AFTER_PARENT")
+        ) {
+          edgeLabel = `After ${targetStep.delay_value} ${targetStep.delay_unit}`;
+        } else {
+          edgeLabel = "Immediately";
+        }
+
+        const isBranchEdge = Boolean(e.branch_key);
         return {
           id: e.id,
           source: e.source,
           target: e.target,
-          sourceHandle: e.sourceHandle ?? undefined,
-          targetHandle: e.targetHandle ?? undefined,
-          type: "smoothstep",
+          sourceHandle: e.sourceHandle ?? "right",
+          targetHandle: e.targetHandle ?? "left",
+          type: "bezier",
           label: edgeLabel,
           labelStyle: {
-            fill: "#1e40af",
-            fontWeight: 600,
-            fontSize: 11,
+            fill: isBranchEdge ? "#6E56CF" : "#64748B",
+            fontWeight: 500,
+            fontSize: 10,
           },
           labelBgStyle: {
-            fill: "#eff6ff",
-            stroke: "#bfdbfe",
+            fill: isBranchEdge ? "#F5F3FF" : "#FFFFFF",
+            stroke: isBranchEdge ? "#DDD6FE" : "#E2E8F0",
             strokeWidth: 1,
           },
-          labelBgPadding: [6, 3] as [number, number],
-          labelBgBorderRadius: 6,
+          labelBgPadding: [6, 2] as [number, number],
+          labelBgBorderRadius: 999,
           data: {
             branch_key: e.branch_key ?? null,
             branch_label: e.branch_label ?? null,
             trigger_type: e.trigger_type ?? null,
           },
           style: {
-            stroke: e.branch_key ? "#3b82f6" : "#94a3b8",
+            stroke: isBranchEdge ? "#6E56CF" : "#94A3B8",
             strokeWidth: 1.75,
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: e.branch_key ? "#3b82f6" : "#64748b",
+            color: isBranchEdge ? "#6E56CF" : "#64748B",
             width: 16,
             height: 16,
           },
@@ -937,16 +1010,52 @@ function FlowCanvasInner({
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
+      const sh = connection.sourceHandle ?? "";
+      let branchKey: string | null = null;
+      let branchLabel: string | null = null;
+      let triggerType: "EVENT" | "TIME" | "OPTION_REPLY" = "EVENT";
+
+      if (sh.startsWith("branch-")) {
+        branchKey = sh.slice("branch-".length);
+        const srcStep = flow.steps.find((s) => s.id === connection.source);
+        const matchedOpt = srcStep?.branch_options?.find(
+          (o) => o.key === branchKey
+        );
+        branchLabel = matchedOpt?.label ?? `Option ${branchKey}`;
+        triggerType = "OPTION_REPLY";
+      }
+
+      const targetStep = flow.steps.find((s) => s.id === connection.target);
+      const effectiveTriggerType: "EVENT" | "TIME" | "OPTION_REPLY" = branchKey
+        ? "OPTION_REPLY"
+        : targetStep &&
+            (targetStep.delay_value > 0 ||
+              targetStep.timing_mode === "BEFORE_APPOINTMENT" ||
+              targetStep.timing_mode === "DELAY_AFTER_TRIGGER" ||
+              targetStep.timing_mode === "AFTER_PARENT")
+          ? "TIME"
+          : "EVENT";
+
       const newEdge: Edge = {
         ...connection,
         id: `e_${connection.source}_${connection.target}_${Date.now()}`,
         source: connection.source,
         target: connection.target,
-        type: "smoothstep",
-        style: { stroke: "#94a3b8", strokeWidth: 1.75 },
+        sourceHandle: connection.sourceHandle ?? "right",
+        targetHandle: connection.targetHandle ?? "left",
+        type: "bezier",
+        data: {
+          branch_key: branchKey,
+          branch_label: branchLabel,
+          trigger_type: effectiveTriggerType,
+        },
+        style: {
+          stroke: branchKey ? "#6E56CF" : "#94A3B8",
+          strokeWidth: 1.75,
+        },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: "#64748b",
+          color: branchKey ? "#6E56CF" : "#64748B",
           width: 16,
           height: 16,
         },
@@ -960,20 +1069,36 @@ function FlowCanvasInner({
             branch_label?: string | null;
             trigger_type?: "EVENT" | "TIME" | "OPTION_REPLY" | null;
           };
+          const tgt = flow.steps.find((s) => s.id === e.target);
+          const tt =
+            d.trigger_type ??
+            (d.branch_key
+              ? "OPTION_REPLY"
+              : tgt && tgt.delay_value > 0
+                ? "TIME"
+                : "EVENT");
           return {
             id: e.id,
             source: e.source,
             target: e.target,
-            sourceHandle: e.sourceHandle ?? null,
-            targetHandle: e.targetHandle ?? null,
+            sourceHandle: e.sourceHandle ?? "right",
+            targetHandle: e.targetHandle ?? "left",
             branch_key: d.branch_key ?? null,
             branch_label: d.branch_label ?? null,
-            trigger_type: d.trigger_type ?? null,
+            trigger_type: tt,
+            triggerType: tt,
+            delay: tgt
+              ? {
+                  value: tgt.delay_value,
+                  unit: tgt.delay_unit,
+                  mode: tgt.timing_mode ?? "IMMEDIATE",
+                }
+              : null,
           };
         })
       );
     },
-    [edges, setEdges, onEdgesUpdate]
+    [edges, flow.steps, setEdges, onEdgesUpdate]
   );
 
   const handleEdgesDelete = useCallback(

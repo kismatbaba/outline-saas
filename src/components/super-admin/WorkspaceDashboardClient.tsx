@@ -40,6 +40,7 @@ import {
 } from "recharts";
 import {
   FlowCanvas,
+  computeAutoLayoutPositions,
   type CanvasBranchOption,
   type CanvasEdgeConfig,
   type CanvasFlow,
@@ -537,15 +538,37 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     }
   };
 
-  const handleDeleteStatus = async (id: string) => {
+  const handleDeleteStatus = async (st: StatusItem) => {
+    const apptRefs = appointments.filter((a) => a.status === st.key).length;
+    const flowRefs = wsFlows.filter(
+      (f) =>
+        f.trigger_event === `status:${st.key}` ||
+        f.trigger_config?.eventKey === `status:${st.key}`
+    ).length;
+
+    if (apptRefs > 0 || flowRefs > 0) {
+      const ok = window.confirm(
+        `Status "${st.label}" (${st.key}) is currently referenced by ${apptRefs} appointment(s) and ${flowRefs} flow(s). Remove it from this workspace?`
+      );
+      if (!ok) return;
+    }
+
+    const wsParam = workspace?.id
+      ? `&workspaceId=${encodeURIComponent(workspace.id)}`
+      : "";
     const res = await fetch(
-      `/api/super-admin/statuses?id=${encodeURIComponent(id)}`,
+      `/api/super-admin/statuses?id=${encodeURIComponent(st.id)}${wsParam}`,
       { method: "DELETE" }
     );
-    const data = (await res.json()) as { statuses?: StatusItem[] };
+    const data = (await res.json().catch(() => ({}))) as {
+      statuses?: StatusItem[];
+      error?: string;
+    };
     if (res.ok && data.statuses) {
       setStatuses(data.statuses);
-      showToast("Custom status deleted.");
+      showToast(`Removed status "${st.label}".`);
+    } else {
+      showToast(data.error ?? "Failed to remove status.");
     }
   };
 
@@ -1206,7 +1229,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     label: "Total Appointments",
                     value: appointments.length,
                     delta: "↗ 18%",
-                    deltaBg: "bg-[#ECFDF3] text-[#2E9E76]",
+                    deltaBg: "text-emerald-600",
                     color: "#6E56CF",
                     series: [3, 5, 4, 7, 6, Math.max(8, appointments.length)],
                   },
@@ -1214,7 +1237,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     label: "Visited & Purchased Rate",
                     value: `${conversionRate}%`,
                     delta: `${purchasedCount} converted`,
-                    deltaBg: "bg-[#ECFDF3] text-[#2E9E76]",
+                    deltaBg: "text-emerald-600",
                     color: "#2E9E76",
                     series: [20, 35, 30, 45, 50, Math.max(conversionRate, 25)],
                   },
@@ -1222,7 +1245,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                     label: "WhatsApp Messages Sent",
                     value: workspaceMessagesSent,
                     delta: "Active drips",
-                    deltaBg: "bg-[#F3F0FF] text-[#6E56CF]",
+                    deltaBg: "text-indigo-600",
                     color: "#8BA4F9",
                     series: [2, 4, 6, 5, 9, Math.max(10, workspaceMessagesSent)],
                   },
@@ -1240,7 +1263,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       </p>
                       <div className="flex items-center gap-2 mt-2">
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium ${kpi.deltaBg}`}
+                          className={`inline-flex items-center text-[11px] font-medium ${kpi.deltaBg}`}
                         >
                           {kpi.delta}
                         </span>
@@ -1610,17 +1633,15 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                         </p>
                       )}
                     </div>
-                    {!st.is_system && (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteStatus(st.id)}
-                          className="text-xs text-[#D96A6A] hover:underline cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteStatus(st)}
+                        className="text-xs text-[#D96A6A] hover:underline cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1675,20 +1696,26 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
 
             const handleAutoArrange = () => {
               if (!activeFlow) return;
+              const layout = computeAutoLayoutPositions(activeFlow);
               mutateActiveFlow(
                 (f) => ({
                   ...f,
-                  trigger_x: 100,
-                  trigger_y: 140,
-                  steps: f.steps.map((s, idx) => ({
+                  trigger_x: layout.trigger.x,
+                  trigger_y: layout.trigger.y,
+                  flow_edges: (f.flow_edges ?? []).map((e) => ({
+                    ...e,
+                    sourceHandle: e.branch_key ? `branch-${e.branch_key}` : "right",
+                    targetHandle: "left",
+                  })),
+                  steps: f.steps.map((s) => ({
                     ...s,
-                    position_x: 100 + ((idx + 1) % 4) * 310,
-                    position_y: 140 + Math.floor((idx + 1) / 4) * 230,
+                    position_x: layout.steps[s.id]?.x ?? s.position_x,
+                    position_y: layout.steps[s.id]?.y ?? s.position_y,
                   })),
                 }),
                 { immediate: true }
               );
-              showToast("Auto-arranged flow nodes.");
+              showToast("Auto-arranged flow nodes left-to-right.");
             };
 
             return (
@@ -1908,6 +1935,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       "appointment_confirmation_patient",
                       "appointment_alert_doctor",
                       "appointment_reminder_24h",
+                      "consultation_followup_reengage",
                     ])
                   ).filter(Boolean);
 
@@ -2455,14 +2483,15 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                 )}
                               </div>
 
-                              {(inspectedStep.node_type === "BRANCH" ||
+                              {(inspectedStep.node_type === "MESSAGE" ||
+                                inspectedStep.node_type === "BRANCH" ||
                                 inspectedStep.node_type === "CHOICE" ||
                                 (inspectedStep.branch_options?.length ?? 0) >
                                   0) && (
                                 <div className="space-y-2 pt-2 border-t border-[#F2F4F7]">
                                   <div className="flex items-center justify-between">
                                     <span className="font-medium text-[#18181B]">
-                                      Branch Options
+                                      Quick-Reply Options (A / B)
                                     </span>
                                     <button
                                       type="button"
@@ -2473,6 +2502,15 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                             if (s.id !== inspectedStep.id)
                                               return s;
                                             const opts = s.branch_options ?? [];
+                                            if (opts.length === 0) {
+                                              return {
+                                                ...s,
+                                                branch_options: [
+                                                  { key: "A", label: "Option A" },
+                                                  { key: "B", label: "Option B" },
+                                                ],
+                                              };
+                                            }
                                             const nextChar =
                                               String.fromCharCode(
                                                 65 + opts.length
@@ -2492,7 +2530,9 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                       }
                                       className="text-[11px] font-medium text-[#6E56CF] cursor-pointer"
                                     >
-                                      + Add Option
+                                      {(inspectedStep.branch_options?.length ?? 0) === 0
+                                        ? "+ Enable Option A / B"
+                                        : "+ Add Option"}
                                     </button>
                                   </div>
                                   {(inspectedStep.branch_options ?? []).map(
@@ -2532,6 +2572,30 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                           }
                                           className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1 text-xs"
                                         />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            mutateActiveFlow((f) => ({
+                                              ...f,
+                                              steps: f.steps.map((s) =>
+                                                s.id === inspectedStep.id
+                                                  ? {
+                                                      ...s,
+                                                      branch_options: (
+                                                        s.branch_options ?? []
+                                                      ).filter(
+                                                        (o) => o.key !== opt.key
+                                                      ),
+                                                    }
+                                                  : s
+                                              ),
+                                            }))
+                                          }
+                                          className="text-[11px] text-[#9CA3AF] hover:text-[#D96A6A] px-1 cursor-pointer"
+                                          title="Remove option"
+                                        >
+                                          ×
+                                        </button>
                                       </div>
                                     )
                                   )}

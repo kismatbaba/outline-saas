@@ -116,7 +116,7 @@ export async function POST(request: NextRequest) {
         after: { key: created.key, label: created.label, color: created.color },
       },
     });
-    const statuses = await pgListAppointmentStatuses();
+    const statuses = await pgListAppointmentStatuses(workspaceId);
     return NextResponse.json({ ok: true, status: created, statuses });
   } catch (err) {
     return NextResponse.json(
@@ -136,6 +136,7 @@ export async function DELETE(request: NextRequest) {
   if (auth.error) return auth.error;
 
   const id = request.nextUrl.searchParams.get("id");
+  const workspaceId = request.nextUrl.searchParams.get("workspaceId");
   if (!id) {
     return NextResponse.json({ error: "id is required." }, { status: 400 });
   }
@@ -147,7 +148,7 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  await pgDeleteAppointmentStatus(id);
-  const statuses = await pgListAppointmentStatuses();
+  await pgDeleteAppointmentStatus(id, workspaceId);
+  const statuses = await pgListAppointmentStatuses(workspaceId);
   return NextResponse.json({ ok: true, statuses });
 }
