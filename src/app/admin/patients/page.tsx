@@ -51,7 +51,7 @@ export default function AdminPatientsPage() {
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(
     null
   );
-  const [allowBulkUpload, setAllowBulkUpload] = useState(false);
+  const [canBulkUpload, setCanBulkUpload] = useState(false);
   const [workspaceSlug, setWorkspaceSlug] = useState("demo-clinic");
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [bulkFile, setBulkFile] = useState<File | null>(null);
@@ -84,18 +84,16 @@ export default function AdminPatientsPage() {
           role?: string;
           workspaceSlug?: string;
           allowAdminBulkUpload?: boolean;
-          allowBulkUpload?: boolean;
+          canBulkUpload?: boolean;
         }) => {
           if (data.workspaceSlug) setWorkspaceSlug(data.workspaceSlug);
-          const allowed =
-            data.role === "SUPER_ADMIN" ||
-            data.allowAdminBulkUpload === true ||
-            data.allowBulkUpload === true;
-          setAllowBulkUpload(allowed);
+          setCanBulkUpload(
+            data.canBulkUpload === true && data.allowAdminBulkUpload === true
+          );
         }
       )
       .catch(() => {
-        setAllowBulkUpload(false);
+        setCanBulkUpload(false);
       });
   }, [loadPatients]);
 
@@ -169,7 +167,7 @@ export default function AdminPatientsPage() {
             className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2 text-sm focus:outline-none focus:border-[#0049C2] focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
-        {allowBulkUpload && (
+        {canBulkUpload === true && (
           <button
             type="button"
             onClick={() => setBulkModalOpen(true)}

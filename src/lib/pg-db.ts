@@ -121,6 +121,10 @@ export async function ensurePgSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'patients' AND column_name = 'dedupe_key'
           ) AS has_patient_dedupe_key,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'last_login_at'
+          ) AS has_user_last_login,
           to_regclass('public.idx_workspace_dedupe_key') AS patients_dedupe_idx
       `;
       if (
@@ -131,6 +135,7 @@ export async function ensurePgSchema(): Promise<void> {
         schemaCheck?.has_bulk_upload_flag &&
         schemaCheck?.has_patient_profile_cols &&
         schemaCheck?.has_patient_dedupe_key &&
+        schemaCheck?.has_user_last_login &&
         schemaCheck?.patients_dedupe_idx
       ) {
         return;
@@ -263,6 +268,8 @@ export async function ensurePgSchema(): Promise<void> {
         )
       `;
       await sql`ALTER TABLE users ALTER COLUMN workspace_id DROP NOT NULL`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TEXT`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true`;
 
       await sql`
         CREATE TABLE IF NOT EXISTS appointment_statuses (
@@ -2516,7 +2523,7 @@ export async function pgDeleteAppointmentStatus(
 export async function pgGetSuperAdminOverview() {
   await ensurePgSchema();
   const sql = getSql();
-  const [wsRows, apptRows, msgRows, stRows, leadRows, wsApptRows, wsMsgRows, wsLeadRows] = await Promise.all([
+  const [wsRows, apptRows, msgRows, stRows, leadRows, wsApptRows, wsMsgRows, wsLeadRows, wsAdminRows] = await Promise.all([
     sql`SELECT id, name, slug, industry, is_active, allow_admin_bulk_upload, created_at FROM workspaces ORDER BY created_at ASC`,
     sql`SELECT COUNT(*)::int AS cnt FROM appointments`,
     sql`SELECT COUNT(*)::int AS cnt FROM whatsapp_queue WHERE status = 'sent'`,
@@ -2541,7 +2548,16 @@ export async function pgGetSuperAdminOverview() {
           MAX(created_at) AS last_lead_at
         FROM patients
         GROUP BY workspace_id`,
+    sql`SELECT workspace_id, email FROM users WHERE workspace_id IS NOT NULL ORDER BY created_at ASC`,
   ]);
+
+  const adminEmailByWs = new Map<string, string>();
+  for (const u of wsAdminRows) {
+    const wsId = u.workspace_id as string;
+    if (wsId && !adminEmailByWs.has(wsId)) {
+      adminEmailByWs.set(wsId, u.email as string);
+    }
+  }
 
   const apptByWs = new Map<
     string,
@@ -2603,6 +2619,7 @@ export async function pgGetSuperAdminOverview() {
         industry: w.industry as string,
         is_active: Boolean(w.is_active),
         allow_admin_bulk_upload: Boolean(w.allow_admin_bulk_upload),
+        adminEmail: adminEmailByWs.get(id) ?? null,
         appointmentsCount,
         leadsCount,
         purchasedCount,
@@ -3949,4 +3966,125 @@ export async function pgCreateWorkspaceContact(input: {
   });
 
   return { id, name: cleanName, phone: digitsOnly, email: cleanEmail };
+}
+
+export async function pgRecordUserLogin(userId: string): Promise<void> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const now = new Date().toISOString();
+  await sql`
+    UPDATE users
+    SET last_login_at = ${now}
+    WHERE id = ${userId}
+  `;
+}
+
+export interface WorkspaceAdminCredential {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  is_active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export async function pgGetWorkspaceAdminUsers(
+  workspaceId: string
+): Promise<WorkspaceAdminCredential[]> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, email, name, role, COALESCE(is_active, true) AS is_active, last_login_at, created_at
+    FROM users
+    WHERE workspace_id = ${workspaceId}
+    ORDER BY created_at ASC
+  `;
+  return rows.map((r) => ({
+    id: r.id as string,
+    email: r.email as string,
+    name: r.name as string,
+    role: r.role as string,
+    is_active: Boolean(r.is_active),
+    last_login_at: (r.last_login_at as string | null) ?? null,
+    created_at: r.created_at as string,
+  }));
+}
+
+export async function pgResetWorkspaceUserPassword(input: {
+  workspaceId: string;
+  userId: string;
+  passwordHash: string;
+  actor: { id: string; name: string; email: string; role: string };
+}): Promise<{ id: string; email: string } | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const updated = await sql`
+    UPDATE users
+    SET password_hash = ${input.passwordHash}
+    WHERE id = ${input.userId} AND workspace_id = ${input.workspaceId}
+    RETURNING id, email
+  `;
+  if (updated.length === 0) return null;
+  const row = updated[0];
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "ADMIN_PASSWORD_RESET",
+    entityType: "USER",
+    entityId: row.id as string,
+    summary: `Reset login password for workspace user ${row.email as string}`,
+  });
+
+  return { id: row.id as string, email: row.email as string };
+}
+
+export async function pgCreateWorkspaceAdminUser(input: {
+  workspaceId: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  actor: { id: string; name: string; email: string; role: string };
+}): Promise<WorkspaceAdminCredential> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanName = input.name.trim();
+  const existing = await sql`
+    SELECT id FROM users WHERE LOWER(email) = LOWER(${cleanEmail}) LIMIT 1
+  `;
+  if (existing.length > 0) {
+    throw new Error(`A user with email "${cleanEmail}" already exists.`);
+  }
+
+  const id = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO users (id, email, name, password_hash, role, workspace_id, is_active, created_at)
+    VALUES (${id}, ${cleanEmail}, ${cleanName}, ${input.passwordHash}, 'ADMIN', ${input.workspaceId}, true, ${now})
+  `;
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "ADMIN_USER_CREATED",
+    entityType: "USER",
+    entityId: id,
+    summary: `Created Workspace Admin login "${cleanEmail}" (${cleanName})`,
+  });
+
+  return {
+    id,
+    email: cleanEmail,
+    name: cleanName,
+    role: "ADMIN",
+    is_active: true,
+    last_login_at: null,
+    created_at: now,
+  };
 }

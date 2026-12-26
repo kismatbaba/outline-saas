@@ -40,6 +40,7 @@ interface WorkspaceSummary {
   industry: string;
   is_active: boolean;
   allow_admin_bulk_upload?: boolean;
+  adminEmail?: string | null;
   appointmentsCount: number;
   leadsCount?: number;
   purchasedCount: number;
@@ -542,6 +543,14 @@ export default function SuperAdminOverviewPage() {
                             <p className="text-xs font-mono text-[#9CA3AF]">
                               /{ws.slug}
                             </p>
+                            {ws.adminEmail && (
+                              <p className="text-[11px] text-[#6B7280] truncate">
+                                Admin:{" "}
+                                <span className="font-mono text-[#374151]">
+                                  {ws.adminEmail}
+                                </span>
+                              </p>
+                            )}
                           </div>
 
                           <span

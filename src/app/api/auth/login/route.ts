@@ -4,7 +4,7 @@ import {
   signSessionToken,
   verifyPassword,
 } from "@/lib/saas-auth";
-import { hasPostgres, pgGetUserByEmail } from "@/lib/pg-db";
+import { hasPostgres, pgGetUserByEmail, pgRecordUserLogin } from "@/lib/pg-db";
 
 export async function POST(request: NextRequest) {
   let body: { email?: string; password?: string };
@@ -27,6 +27,7 @@ export async function POST(request: NextRequest) {
   if (hasPostgres()) {
     const dbUser = await pgGetUserByEmail(email);
     if (dbUser && verifyPassword(password, dbUser.password_hash)) {
+      await pgRecordUserLogin(dbUser.id).catch(() => {});
       user = {
         id: dbUser.id,
         email: dbUser.email,

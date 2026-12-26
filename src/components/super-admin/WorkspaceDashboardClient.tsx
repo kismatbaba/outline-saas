@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
+import { WorkspaceCredentialsCard } from "@/components/super-admin/WorkspaceCredentialsCard";
 import { Inter } from "next/font/google";
 import {
   Activity,
@@ -4237,6 +4238,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                   </div>
                 </div>
               </section>
+
+              {/* SUPER_ADMIN-only Workspace Admin Login Credentials */}
+              {user?.role === "SUPER_ADMIN" && (
+                <WorkspaceCredentialsCard slug={slug} />
+              )}
 
               {/* SUPER_ADMIN-only Workspace Permissions */}
               {user?.role === "SUPER_ADMIN" && (

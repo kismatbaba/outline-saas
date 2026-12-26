@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
-import { getSessionUser } from "@/lib/saas-auth";
+import { getSessionUser, normalizeSaasRole } from "@/lib/saas-auth";
 import {
   hasPostgres,
   pgBulkUploadWorkspaceLeads,
@@ -102,8 +102,9 @@ export async function POST(
       );
     }
 
+    const normalizedRole = normalizeSaasRole(user.role);
     if (
-      user.role !== "SUPER_ADMIN" &&
+      normalizedRole !== "SUPER_ADMIN" &&
       user.workspace_id &&
       user.workspace_id !== workspace.id
     ) {
@@ -114,8 +115,8 @@ export async function POST(
     }
 
     if (
-      user.role !== "SUPER_ADMIN" &&
-      !(user.role === "ADMIN" && workspace.allow_admin_bulk_upload)
+      normalizedRole !== "SUPER_ADMIN" &&
+      workspace.allow_admin_bulk_upload !== true
     ) {
       return NextResponse.json(
         { error: "Bulk upload is restricted to Super Admin." },
