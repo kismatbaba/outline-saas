@@ -11,8 +11,8 @@ import { getSessionUser, normalizeSaasRole } from "@/lib/saas-auth";
  * GET /api/patients — List all patients/leads with full appointment history & drip campaign status
  */
 export async function GET(request: NextRequest) {
+  const user = await getSessionUser();
   if (hasPostgres()) {
-    const user = await getSessionUser();
     const requestedWsId = request.nextUrl.searchParams.get("workspaceId")?.trim();
     const isSuperAdmin = user ? normalizeSaasRole(user.role) === "SUPER_ADMIN" : false;
     const workspaceId = isSuperAdmin
