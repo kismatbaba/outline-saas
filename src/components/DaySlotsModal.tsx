@@ -552,7 +552,7 @@ function DaySlotsModalContent({
       </div>
 
       <p className="text-[11px] text-[#64748B] mt-4 text-center">
-        30-minute consultation with Dr. Nikita Bhatnagar, MDS
+        30-minute consultation
       </p>
     </div>
   );

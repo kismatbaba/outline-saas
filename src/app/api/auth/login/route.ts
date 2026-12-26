@@ -4,7 +4,12 @@ import {
   signSessionToken,
   verifyPassword,
 } from "@/lib/saas-auth";
-import { hasPostgres, pgGetUserByEmail, pgRecordUserLogin } from "@/lib/pg-db";
+import {
+  hasPostgres,
+  pgGetUserByEmail,
+  pgGetWorkspaceById,
+  pgRecordUserLogin,
+} from "@/lib/pg-db";
 
 export async function POST(request: NextRequest) {
   let body: { email?: string; password?: string };
@@ -23,45 +28,37 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let user = null;
-  if (hasPostgres()) {
-    const dbUser = await pgGetUserByEmail(email);
-    if (dbUser && verifyPassword(password, dbUser.password_hash)) {
-      await pgRecordUserLogin(dbUser.id).catch(() => {});
-      user = {
-        id: dbUser.id,
-        email: dbUser.email,
-        name: dbUser.name,
-        role: dbUser.role,
-        workspace_id: dbUser.workspace_id,
-      };
-    }
-  } else {
-    if (email === "superadmin@saas.local" && password === "super1234") {
-      user = {
-        id: "usr_super_admin",
-        email,
-        name: "SaaS Owner (Super Admin)",
-        role: "SUPER_ADMIN" as const,
-        workspace_id: null,
-      };
-    } else if (email === "admin@clinic.com" && password === "demo1234") {
-      user = {
-        id: "usr_clinic_admin",
-        email,
-        name: "Clinic Admin",
-        role: "ADMIN" as const,
-        workspace_id: "ws_demo_clinic",
-      };
-    }
+  if (!hasPostgres()) {
+    return NextResponse.json(
+      { error: "DATABASE_URL is not configured." },
+      { status: 503 }
+    );
   }
 
-  if (!user) {
+  const dbUser = await pgGetUserByEmail(email);
+  if (!dbUser || !verifyPassword(password, dbUser.password_hash)) {
     return NextResponse.json(
       { error: "Invalid email or password." },
       { status: 401 }
     );
   }
+
+  await pgRecordUserLogin(dbUser.id).catch(() => {});
+
+  let workspaceSlug: string | null = null;
+  if (dbUser.workspace_id) {
+    const ws = await pgGetWorkspaceById(dbUser.workspace_id).catch(() => null);
+    workspaceSlug = ws?.slug ?? null;
+  }
+
+  const user = {
+    id: dbUser.id,
+    email: dbUser.email,
+    name: dbUser.name,
+    role: dbUser.role,
+    workspace_id: dbUser.workspace_id,
+    workspace_slug: workspaceSlug,
+  };
 
   const token = signSessionToken(user);
   const res = NextResponse.json({ ok: true, user });

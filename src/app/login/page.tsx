@@ -37,7 +37,10 @@ function LoginFormInner() {
 
       const data = (await res.json()) as {
         ok?: boolean;
-        user?: { role?: "SUPER_ADMIN" | "ADMIN" | "STAFF" };
+        user?: {
+          role?: "SUPER_ADMIN" | "ADMIN" | "STAFF";
+          workspace_slug?: string | null;
+        };
         error?: string;
       };
 
@@ -70,7 +73,9 @@ function LoginFormInner() {
           // Ignore storage errors
         }
       }
-      router.push("/admin");
+      router.push(
+        data.user.workspace_slug ? `/admin/${data.user.workspace_slug}` : "/admin"
+      );
     } catch {
       setError("Unable to reach the server. Please try again.");
     } finally {

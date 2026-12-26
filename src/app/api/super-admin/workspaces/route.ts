@@ -10,6 +10,7 @@ export async function POST(request: NextRequest) {
     name?: string;
     slug?: string;
     industry?: string;
+    adminName?: string;
     adminEmail?: string;
     adminPassword?: string;
     alertPhone?: string;
@@ -65,6 +66,7 @@ export async function POST(request: NextRequest) {
       name,
       slug,
       industry,
+      adminName: body.adminName,
       adminEmail,
       adminPassword,
       alertPhone: body.alertPhone,
@@ -76,7 +78,15 @@ export async function POST(request: NextRequest) {
         role: auth.user.role,
       },
     });
-    return NextResponse.json({ ok: true, ...created }, { status: 201 });
+    return NextResponse.json(
+      {
+        ok: true,
+        ...created,
+        adminLoginUrl: `/admin/${created.workspace.slug}`,
+        publicBookingUrl: `/book/${created.workspace.slug}`,
+      },
+      { status: 201 }
+    );
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Failed to provision customer.";

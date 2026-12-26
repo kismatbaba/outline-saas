@@ -135,9 +135,9 @@ export function ConfirmationPreviewModal({
                 </p>
                 <div className="text-xs bg-slate-50 border border-slate-200/70 rounded-lg p-2.5 space-y-1">
                   <p>
-                    <span className="text-slate-500">Clinic:</span>{" "}
+                    <span className="text-slate-500">Workspace:</span>{" "}
                     <span className="font-medium">
-                      Bhatnagar Multispeciality Dental Clinic
+                      Outline Booking
                     </span>
                   </p>
                   <p>

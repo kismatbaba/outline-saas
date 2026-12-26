@@ -8,36 +8,12 @@ export async function GET() {
 
   if (!hasPostgres()) {
     return NextResponse.json({
-      workspacesCount: 2,
+      workspacesCount: 0,
       totalAppointments: 0,
+      totalLeads: 0,
       messagesSent: 0,
-      statusesCount: 5,
-      workspaces: [
-        {
-          id: "ws_demo_clinic",
-          name: "Demo Dental Clinic",
-          slug: "demo-clinic",
-          industry: "HEALTHCARE",
-          is_active: true,
-          appointmentsCount: 0,
-          purchasedCount: 0,
-          conversionRate: 0,
-          messagesSent: 0,
-          lastActivityAt: null,
-        },
-        {
-          id: "ws_demo_coaching",
-          name: "Demo Coaching Institute",
-          slug: "demo-coaching",
-          industry: "EDUCATION",
-          is_active: true,
-          appointmentsCount: 0,
-          purchasedCount: 0,
-          conversionRate: 0,
-          messagesSent: 0,
-          lastActivityAt: null,
-        },
-      ],
+      statusesCount: 0,
+      workspaces: [],
     });
   }
 

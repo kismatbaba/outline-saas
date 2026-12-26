@@ -108,6 +108,7 @@ export default function SuperAdminOverviewPage() {
   const [custSlug, setCustSlug] = useState("");
   const [slugEditedManually, setSlugEditedManually] = useState(false);
   const [custIndustry, setCustIndustry] = useState("");
+  const [custAdminName, setCustAdminName] = useState("");
   const [custEmail, setCustEmail] = useState("");
   const [custPassword, setCustPassword] = useState("");
   const [custAlertPhone, setCustAlertPhone] = useState("");
@@ -239,6 +240,7 @@ export default function SuperAdminOverviewPage() {
           name: custName.trim(),
           slug: custSlug.trim(),
           industry: custIndustry.trim() || "General",
+          adminName: custAdminName.trim() || undefined,
           adminEmail: custEmail.trim(),
           adminPassword: custPassword,
           alertPhone: custAlertPhone.trim() || undefined,
@@ -257,17 +259,21 @@ export default function SuperAdminOverviewPage() {
       const data = (await res.json()) as {
         ok?: boolean;
         workspace?: WorkspaceSummary;
+        adminLoginUrl?: string;
+        publicBookingUrl?: string;
         error?: string;
       };
       if (!res.ok || !data.ok) {
         setProvisionError(data.error ?? "Failed to provision customer.");
         return;
       }
+      const createdSlug = data.workspace?.slug ?? custSlug.trim();
       setAddCustomerOpen(false);
       setCustName("");
       setCustSlug("");
       setSlugEditedManually(false);
       setCustIndustry("");
+      setCustAdminName("");
       setCustEmail("");
       setCustPassword("");
       setCustAlertPhone("");
@@ -279,8 +285,10 @@ export default function SuperAdminOverviewPage() {
       setCustVerifyToken("");
       setCustDisplayPhone("");
       await refreshSuperAdminData();
-      setToastMsg(`Customer "${data.workspace?.name ?? custName}" provisioned!`);
-      setTimeout(() => setToastMsg(null), 4000);
+      setToastMsg(
+        `Customer "${data.workspace?.name ?? custName}" provisioned! Admin URL: /admin/${createdSlug} · Booking URL: /book/${createdSlug}`
+      );
+      setTimeout(() => setToastMsg(null), 8000);
     } finally {
       setProvisioning(false);
     }
@@ -838,7 +846,19 @@ export default function SuperAdminOverviewPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#18181B] mb-1">
+                    Admin Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Dr. Mehta"
+                    value={custAdminName}
+                    onChange={(e) => setCustAdminName(e.target.value)}
+                    className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs focus:outline-none focus:border-[#6E56CF]"
+                  />
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-[#18181B] mb-1">
                     Admin Login Email <span className="text-[#D96A6A]">*</span>
@@ -846,24 +866,40 @@ export default function SuperAdminOverviewPage() {
                   <input
                     type="email"
                     required
-                    placeholder="admin@apexdental.in"
+                    placeholder="admin@client.com"
                     value={custEmail}
                     onChange={(e) => setCustEmail(e.target.value)}
                     className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs focus:outline-none focus:border-[#6E56CF]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#18181B] mb-1">
-                    Temporary Password <span className="text-[#D96A6A]">*</span>
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-[#18181B]">
+                      Initial Password <span className="text-[#D96A6A]">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$";
+                        let pwd = "";
+                        for (let i = 0; i < 12; i++) {
+                          pwd += chars[Math.floor(Math.random() * chars.length)];
+                        }
+                        setCustPassword(pwd);
+                      }}
+                      className="text-[11px] font-medium text-[#6E56CF] hover:underline cursor-pointer"
+                    >
+                      Generate
+                    </button>
+                  </div>
                   <input
-                    type="password"
+                    type="text"
                     required
                     minLength={6}
                     placeholder="Min 6 characters"
                     value={custPassword}
                     onChange={(e) => setCustPassword(e.target.value)}
-                    className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs focus:outline-none focus:border-[#6E56CF]"
+                    className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6E56CF]"
                   />
                 </div>
               </div>

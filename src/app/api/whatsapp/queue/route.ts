@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerDb } from "@/lib/server-db";
+import { getSessionUser, normalizeSaasRole } from "@/lib/saas-auth";
 import {
   hasPostgres,
   pgGetDoctorAlertPhone,
@@ -11,18 +12,32 @@ import {
 import { sendWhatsAppTemplate } from "@/lib/whatsapp";
 
 /**
- * GET /api/whatsapp/queue — List live message_queue rows
+ * GET /api/whatsapp/queue — List live message_queue rows scoped to the authenticated workspace
  */
-export async function GET() {
-  if (hasPostgres()) {
-    const queue = await pgListQueueItems();
-    return NextResponse.json({ queue });
+export async function GET(request: NextRequest) {
+  const user = await getSessionUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "Authentication required." },
+      { status: 401 }
+    );
   }
-  const db = getServerDb();
-  const items = Array.from(db.whatsappQueue.values()).sort((a, b) =>
-    b.created_at.localeCompare(a.created_at)
-  );
-  return NextResponse.json({ queue: items });
+  if (hasPostgres()) {
+    const requestedWsId = request.nextUrl.searchParams.get("workspaceId")?.trim();
+    const isSuperAdmin = normalizeSaasRole(user.role) === "SUPER_ADMIN";
+    const workspaceId = isSuperAdmin
+      ? requestedWsId || user.workspace_id || ""
+      : user.workspace_id || "";
+    if (!workspaceId) {
+      return NextResponse.json({ queue: [] });
+    }
+    const queue = await pgListQueueItems(undefined, workspaceId);
+    return NextResponse.json(
+      { queue },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
+  }
+  return NextResponse.json({ queue: [] });
 }
 
 /**

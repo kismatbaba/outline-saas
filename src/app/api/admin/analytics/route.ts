@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerDb } from "@/lib/server-db";
+import { getSessionUser, normalizeSaasRole } from "@/lib/saas-auth";
 import {
   hasPostgres,
   pgListAppointmentsWithPatients,
@@ -15,44 +15,47 @@ function computeTrendPct(current: number, previous: number): number {
 }
 
 export async function GET(request: NextRequest) {
+  const user = await getSessionUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "Authentication required." },
+      { status: 401 }
+    );
+  }
+
+  const requestedWsId = request.nextUrl.searchParams.get("workspaceId")?.trim();
+  const isSuperAdmin = normalizeSaasRole(user.role) === "SUPER_ADMIN";
+  if (!isSuperAdmin) {
+    if (!user.workspace_id) {
+      return NextResponse.json(
+        { error: "403 Forbidden: No workspace assigned." },
+        { status: 403 }
+      );
+    }
+    if (requestedWsId && requestedWsId !== user.workspace_id) {
+      return NextResponse.json(
+        { error: "403 Forbidden: Cross-tenant access denied." },
+        { status: 403 }
+      );
+    }
+  }
+
+  const workspaceId = isSuperAdmin
+    ? requestedWsId || user.workspace_id || ""
+    : (user.workspace_id as string);
+
   const daysParam = Number(request.nextUrl.searchParams.get("days") || "30");
   const days = daysParam === 7 || daysParam === 90 ? daysParam : 30;
 
-  const usePg = hasPostgres();
-  const db = getServerDb();
+  const usePg = hasPostgres() && Boolean(workspaceId);
 
-  const appointments = usePg
-    ? await pgListAppointmentsWithPatients()
-    : Array.from(db.appointments.values()).map((a) => {
-        const p = db.patients.get(a.patient_id);
-        return {
-          id: a.id,
-          patient_id: a.patient_id,
-          appointment_date: a.appointment_date,
-          slot_time: a.slot_time,
-          status: a.status,
-          treatment_reason:
-            a.treatment_reason ?? "General Dental Consultation",
-          notes: a.notes ?? "",
-          drip_notes: a.drip_notes ?? "",
-          created_at: a.created_at,
-          patient_name: p?.name ?? "Patient",
-          patient_phone: p?.phone ?? "",
-          patient_email: p?.email ?? "",
-          dripSummary: { sentCount: 0, pendingCount: 0, failedCount: 0 },
-        };
-      });
-
-  const patients = usePg
-    ? await pgListPatientsWithHistory()
-    : Array.from(db.patients.values()).map((p) => ({
-        id: p.id,
-        created_at: p.created_at,
-      }));
-
-  const queueItems = usePg
-    ? await pgListQueueItems()
-    : Array.from(db.whatsappQueue.values());
+  const [appointments, patients, queueItems] = usePg
+    ? await Promise.all([
+        pgListAppointmentsWithPatients(workspaceId),
+        pgListPatientsWithHistory(workspaceId),
+        pgListQueueItems(undefined, workspaceId),
+      ])
+    : [[], [], []];
 
   const nowMs = Date.now();
   const periodMs = days * 24 * 60 * 60 * 1000;

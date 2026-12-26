@@ -10,6 +10,7 @@ export interface SessionUser {
   name: string;
   role: SaasRole;
   workspace_id: string | null;
+  workspace_slug?: string | null;
 }
 
 export const SESSION_COOKIE_NAME = "saas_session";

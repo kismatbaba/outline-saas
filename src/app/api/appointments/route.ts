@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSessionUser } from "@/lib/saas-auth";
+import { getSessionUser, normalizeSaasRole } from "@/lib/saas-auth";
 import { DbAppointment, getServerDb } from "@/lib/server-db";
 import {
   hasPostgres,
@@ -8,12 +8,45 @@ import {
 } from "@/lib/pg-db";
 
 /**
- * GET /api/appointments — List all appointments joined with patient details & drip summary
+ * GET /api/appointments — List appointments scoped strictly to the authenticated workspace
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const user = await getSessionUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "Authentication required." },
+      { status: 401 }
+    );
+  }
+
   if (hasPostgres()) {
-    const appointments = await pgListAppointmentsWithPatients();
-    return NextResponse.json({ appointments });
+    const requestedWsId = request.nextUrl.searchParams.get("workspaceId")?.trim();
+    const isSuperAdmin = normalizeSaasRole(user.role) === "SUPER_ADMIN";
+    if (!isSuperAdmin) {
+      if (!user.workspace_id) {
+        return NextResponse.json(
+          { error: "403 Forbidden: No workspace assigned." },
+          { status: 403 }
+        );
+      }
+      if (requestedWsId && requestedWsId !== user.workspace_id) {
+        return NextResponse.json(
+          { error: "403 Forbidden: Cross-tenant access denied." },
+          { status: 403 }
+        );
+      }
+    }
+    const workspaceId = isSuperAdmin
+      ? requestedWsId || user.workspace_id || ""
+      : (user.workspace_id as string);
+    if (!workspaceId) {
+      return NextResponse.json({ appointments: [] });
+    }
+    const appointments = await pgListAppointmentsWithPatients(workspaceId);
+    return NextResponse.json(
+      { appointments },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
   }
 
   const db = getServerDb();

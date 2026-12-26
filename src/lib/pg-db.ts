@@ -125,6 +125,12 @@ export async function ensurePgSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'last_login_at'
           ) AS has_user_last_login,
+          NOT EXISTS (
+            SELECT 1 FROM workspaces WHERE id IN ('ws_demo_clinic', 'ws_demo_coaching')
+          ) AS no_demo_workspaces,
+          NOT EXISTS (
+            SELECT 1 FROM users WHERE id IN ('usr_clinic_admin', 'usr_coaching_admin')
+          ) AS no_demo_users,
           to_regclass('public.idx_workspace_dedupe_key') AS patients_dedupe_idx
       `;
       if (
@@ -136,6 +142,8 @@ export async function ensurePgSchema(): Promise<void> {
         schemaCheck?.has_patient_profile_cols &&
         schemaCheck?.has_patient_dedupe_key &&
         schemaCheck?.has_user_last_login &&
+        schemaCheck?.no_demo_workspaces &&
+        schemaCheck?.no_demo_users &&
         schemaCheck?.patients_dedupe_idx
       ) {
         return;
@@ -592,113 +600,30 @@ export async function ensurePgSchema(): Promise<void> {
         `;
       }
 
-      // Seed demo workspaces & users for saas-v2 testing (without overwriting existing rows)
-      await sql`
-        INSERT INTO workspaces (id, name, slug, industry, alert_phone, is_active, created_at)
-        VALUES
-          ('ws_demo_clinic', 'Demo Dental Clinic', 'demo-clinic', 'HEALTHCARE', ${defaultDoctorPhone}, true, ${evtNow}),
-          ('ws_demo_coaching', 'Demo Coaching Institute', 'demo-coaching', 'EDUCATION', ${defaultDoctorPhone}, true, ${evtNow})
-        ON CONFLICT DO NOTHING
-      `;
-
+      // Ensure Super Admin user exists without overwriting password if already created
       const superPass = hashPassword("super1234");
-      const adminPass = hashPassword("demo1234");
       await sql`
         INSERT INTO users (id, email, name, password_hash, role, workspace_id, created_at)
         VALUES
           ('usr_super_admin', 'superadmin@saas.local', 'SaaS Owner (Super Admin)', ${superPass}, 'SUPER_ADMIN', NULL, ${evtNow})
-        ON CONFLICT (id) DO UPDATE SET
-          email = EXCLUDED.email,
-          password_hash = EXCLUDED.password_hash,
-          role = 'SUPER_ADMIN',
-          workspace_id = NULL
-      `;
-      await sql`
-        INSERT INTO users (id, email, name, password_hash, role, workspace_id, created_at)
-        VALUES
-          ('usr_clinic_admin', 'admin@clinic.com', 'Clinic Admin', ${adminPass}, 'ADMIN', 'ws_demo_clinic', ${evtNow}),
-          ('usr_coaching_admin', 'admin@coaching.com', 'Coaching Admin', ${adminPass}, 'ADMIN', 'ws_demo_coaching', ${evtNow})
-        ON CONFLICT DO NOTHING
-      `;
-
-      // Seed example status-triggered flows (VISITED_PURCHASED & VISITED_NO_PURCHASE) for testing
-      await sql`
-        INSERT INTO drip_flows (
-          id, workspace_id, trigger_event, trigger_config, flow_type, name, description, is_core, enabled, created_at
-        ) VALUES
-          (
-            'flow_status_visited_purchased',
-            'ws_demo_clinic',
-            'status:VISITED_PURCHASED',
-            ${JSON.stringify({ eventKey: "status:VISITED_PURCHASED", triggerType: "EVENT", published: true })}::jsonb,
-            'participation',
-            'Visited · Purchased Flow',
-            'Sends service information + post-purchase follow-up sequence when SUPER_ADMIN marks VISITED_PURCHASED.',
-            false,
-            true,
-            ${evtNow}
-          ),
-          (
-            'flow_status_visited_no_purchase',
-            'ws_demo_clinic',
-            'status:VISITED_NO_PURCHASE',
-            ${JSON.stringify({ eventKey: "status:VISITED_NO_PURCHASE", triggerType: "EVENT", published: true })}::jsonb,
-            'participation',
-            'Visited · No Purchase Flow',
-            'Sends follow-up & re-engagement sequence when SUPER_ADMIN marks VISITED_NO_PURCHASE.',
-            false,
-            true,
-            ${evtNow}
-          )
         ON CONFLICT (id) DO NOTHING
       `;
 
-      await sql`
-        INSERT INTO drip_steps (
-          id, workspace_id, flow_id, step_order, node_type, template_name,
-          delay_value, delay_unit, timing_direction, timing_mode, send_window,
-          recipient_type, variable_mappings, position_x, position_y, enabled, created_at
-        ) VALUES
-          (
-            'step_vp_welcome',
-            'ws_demo_clinic',
-            'flow_status_visited_purchased',
-            1,
-            'MESSAGE',
-            'post_purchase_service_info',
-            0,
-            'minutes',
-            'immediate',
-            'IMMEDIATE',
-            'ANYTIME',
-            'PATIENT',
-            ${JSON.stringify({ "1": "patient_name", "2": "clinic_name" })}::jsonb,
-            420,
-            140,
-            true,
-            ${evtNow}
-          ),
-          (
-            'step_vnp_followup',
-            'ws_demo_clinic',
-            'flow_status_visited_no_purchase',
-            1,
-            'MESSAGE',
-            'consultation_followup_reengage',
-            2,
-            'hours',
-            'after',
-            'AFTER_PARENT',
-            'QUIET_HOURS_9AM_9PM',
-            'PATIENT',
-            ${JSON.stringify({ "1": "patient_name", "2": "doctor_name" })}::jsonb,
-            420,
-            140,
-            true,
-            ${evtNow}
-          )
-        ON CONFLICT (id) DO NOTHING
-      `;
+      // One-time cleanup of legacy seeded demo workspaces, demo users, and demo flows/records
+      await sql`DELETE FROM whatsapp_queue WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM drip_steps WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM drip_flows WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM appointments WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM patients WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM whatsapp_templates WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM whatsapp_settings WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM clinic_settings WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM workspace_hidden_statuses WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM appointment_statuses WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM flow_events WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM audit_logs WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM users WHERE id IN ('usr_clinic_admin', 'usr_coaching_admin') OR workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
+      await sql`DELETE FROM workspaces WHERE id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
 
       // Ensure core flows exist without ever overwriting existing admin-configured flows/steps
       const now = new Date().toISOString();
@@ -2710,7 +2635,7 @@ export async function pgListSuperAdminAppointments(filters?: {
     .map((r) => ({
       id: r.id as string,
       workspace_id: r.workspace_id as string,
-      workspace_name: (r.workspace_name as string | null) ?? "Demo Dental Clinic",
+      workspace_name: (r.workspace_name as string | null) ?? "Workspace",
       patient_id: r.patient_id as string,
       patient_name: r.patient_name as string,
       patient_phone: r.patient_phone as string,
@@ -2928,6 +2853,7 @@ export async function pgCreateWorkspaceProvisioning(input: {
   name: string;
   slug: string;
   industry: string;
+  adminName?: string;
   adminEmail: string;
   adminPassword: string;
   alertPhone?: string;
@@ -3003,15 +2929,17 @@ export async function pgCreateWorkspaceProvisioning(input: {
 
   const userId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const passwordHash = hashPassword(input.adminPassword);
+  const cleanAdminName = input.adminName?.trim() || `${input.name.trim()} Admin`;
   await sql`
-    INSERT INTO users (id, email, name, password_hash, role, workspace_id, created_at)
+    INSERT INTO users (id, email, name, password_hash, role, workspace_id, is_active, created_at)
     VALUES (
       ${userId},
       ${cleanEmail},
-      ${`${input.name.trim()} Admin`},
+      ${cleanAdminName},
       ${passwordHash},
       'ADMIN',
       ${workspaceId},
+      true,
       ${now}
     )
   `;
@@ -3102,12 +3030,13 @@ export async function pgGetWorkspaceById(id: string): Promise<{
   id: string;
   name: string;
   slug: string;
+  industry: string;
   allow_admin_bulk_upload: boolean;
 } | null> {
   await ensurePgSchema();
   const sql = getSql();
   const rows = await sql`
-    SELECT id, name, slug, allow_admin_bulk_upload
+    SELECT id, name, slug, industry, allow_admin_bulk_upload
     FROM workspaces
     WHERE id = ${id}
     LIMIT 1
@@ -3118,6 +3047,7 @@ export async function pgGetWorkspaceById(id: string): Promise<{
     id: r.id as string,
     name: r.name as string,
     slug: r.slug as string,
+    industry: (r.industry as string | null) ?? "General",
     allow_admin_bulk_upload: Boolean(r.allow_admin_bulk_upload),
   };
 }

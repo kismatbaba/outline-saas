@@ -52,7 +52,8 @@ export default function AdminPatientsPage() {
     null
   );
   const [canBulkUpload, setCanBulkUpload] = useState(false);
-  const [workspaceSlug, setWorkspaceSlug] = useState("demo-clinic");
+  const [workspaceSlug, setWorkspaceSlug] = useState("");
+  const [customerPluralLabel, setCustomerPluralLabel] = useState("Customers");
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [bulkFile, setBulkFile] = useState<File | null>(null);
   const [uploadingBulk, setUploadingBulk] = useState(false);
@@ -74,6 +75,25 @@ export default function AdminPatientsPage() {
 
   useEffect(() => {
     loadPatients();
+    fetch(`/api/admin/workspace-context?t=${Date.now()}`, {
+      cache: "no-store",
+      credentials: "include",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          ctx: {
+            workspace?: { slug?: string; allow_admin_bulk_upload?: boolean };
+            labels?: { customerPlural?: string };
+          } | null
+        ) => {
+          if (ctx?.workspace?.slug) setWorkspaceSlug(ctx.workspace.slug);
+          if (ctx?.labels?.customerPlural) {
+            setCustomerPluralLabel(ctx.labels.customerPlural);
+          }
+        }
+      )
+      .catch(() => {});
     fetch(`/api/admin/workspace-permissions?t=${Date.now()}`, {
       cache: "no-store",
       credentials: "include",
@@ -147,7 +167,7 @@ export default function AdminPatientsPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#0F172A]">
-          Patients Directory
+          {customerPluralLabel} Directory
         </h1>
         <p className="text-sm text-[#64748B] mt-0.5">
           Persisted in Neon Postgres · grouped by normalized WhatsApp phone

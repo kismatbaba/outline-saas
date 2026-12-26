@@ -28,7 +28,7 @@ export function CreateTemplateModal({
   const [language, setLanguage] = useState("en");
   const [header, setHeader] = useState("");
   const [body, setBody] = useState(
-    "Hi {{1}}, your appointment at Bhatnagar Dental Clinic is confirmed for {{2}}."
+    "Hi {{1}}, your appointment is confirmed for {{2}}."
   );
   const [samples, setSamples] = useState<Record<string, string>>({
     "1": "Aarav Sharma",
@@ -56,7 +56,7 @@ export function CreateTemplateModal({
       setLanguage("en");
       setHeader("");
       setBody(
-        "Hi {{1}}, your appointment at Bhatnagar Dental Clinic is confirmed for {{2}}."
+        "Hi {{1}}, your appointment is confirmed for {{2}}."
       );
       setSamples({ "1": "Aarav Sharma", "2": "11:30 AM" });
       setError("");
