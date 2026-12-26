@@ -1362,19 +1362,19 @@ export async function pgUpsertPatient(
 ): Promise<DbPatient> {
   await ensurePgSchema();
   const sql = getSql();
-  const normalizedPhone = normalizeWhatsAppPhone(input.phone);
+  const normalizedPhone = normalizePhone(input.phone);
+  const dedupeKey = buildDedupeKey(input.name, normalizedPhone, input.email);
   const now = new Date().toISOString();
 
   const existing = await sql`
     SELECT id, name, phone, email, referral_code, last_visit_at, created_at
     FROM patients
-    WHERE workspace_id = ${workspaceId} AND phone = ${normalizedPhone}
+    WHERE workspace_id = ${workspaceId} AND dedupe_key = ${dedupeKey}
     LIMIT 1
   `;
 
   if (existing.length > 0) {
     const row = existing[0];
-    const dedupeKey = buildDedupeKey(input.name, normalizedPhone, input.email);
     await sql`
       UPDATE patients
       SET name = ${input.name.trim()},
@@ -1403,7 +1403,6 @@ export async function pgUpsertPatient(
     .padEnd(3, "X");
   const referralCode = `VIP-Card-${prefix}${normalizedPhone.slice(-4)}`;
 
-  const dedupeKey = buildDedupeKey(input.name, normalizedPhone, input.email);
   await sql`
     INSERT INTO patients (
       id, workspace_id, name, phone, email, referral_code, dedupe_key, custom_fields, last_visit_at, created_at
@@ -3247,7 +3246,7 @@ export async function pgBulkUploadWorkspaceLeads(
     }
   }
 
-  const message = `Uploaded ${uploadedCount} records, removed ${duplicateCount} exact duplicates (matching Name + WhatsApp Number + Email ID), ${invalidCount} invalid rows`;
+  const message = `Uploaded ${uploadedCount} records, skipped ${duplicateCount} exact duplicates (matching Name + WhatsApp Number + Email ID), ${invalidCount} invalid rows`;
   return { uploadedCount, duplicateCount, invalidCount, message };
 }
 

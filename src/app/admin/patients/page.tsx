@@ -60,7 +60,7 @@ export default function AdminPatientsPage() {
 
   const loadPatients = useCallback(() => {
     setLoading(true);
-    fetch("/api/patients", { cache: "no-store" })
+    fetch("/api/patients", { cache: "no-store", credentials: "include" })
       .then((res) => res.json())
       .then((data: { patients?: PatientSummary[] }) => {
         if (Array.isArray(data.patients)) {
