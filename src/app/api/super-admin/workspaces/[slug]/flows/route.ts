@@ -45,12 +45,15 @@ export async function GET(
     }
 
     const flows = await pgGetFlowsWithStats(ws.id);
-    return NextResponse.json({
-      flows,
-      workspaceId: ws.id,
-      workspaceName: ws.name,
-      alertPhone: ws.alert_phone,
-    });
+    return NextResponse.json(
+      {
+        flows,
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        alertPhone: ws.alert_phone,
+      },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
   } catch (err) {
     console.error("[GET /api/super-admin/workspaces/[slug]/flows] Error:", err);
     return NextResponse.json(

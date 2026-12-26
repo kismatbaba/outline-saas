@@ -41,6 +41,7 @@ interface WorkspaceSummary {
   is_active: boolean;
   allow_admin_bulk_upload?: boolean;
   appointmentsCount: number;
+  leadsCount?: number;
   purchasedCount: number;
   conversionRate: number;
   messagesSent: number;
@@ -556,10 +557,13 @@ export default function SuperAdminOverviewPage() {
                         <div className="grid grid-cols-3 gap-3 rounded-xl bg-[#F9FAFB] border border-[#F2F4F7] p-3.5">
                           <div>
                             <p className="text-[11px] text-[#6B7280]">
-                              Appointments
+                              Leads / Appts
                             </p>
                             <p className="text-[18px] font-semibold text-[#18181B] tabular-nums mt-0.5">
-                              {ws.appointmentsCount ?? 0}
+                              {ws.leadsCount ?? 0}{" "}
+                              <span className="text-xs font-normal text-[#9CA3AF]">
+                                / {ws.appointmentsCount ?? 0}
+                              </span>
                             </p>
                           </div>
                           <div>

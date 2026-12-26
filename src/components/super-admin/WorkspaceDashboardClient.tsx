@@ -209,10 +209,19 @@ interface WorkspaceTemplateItem {
   buttons: WorkspaceTemplateButton[];
 }
 
+interface WorkspaceLeadItem {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  created_at: string;
+}
+
 interface WorkspaceClientCacheEntry {
   workspace: WorkspaceItem;
   statuses: StatusItem[];
   appointments: SuperAdminAppointment[];
+  wsLeads: WorkspaceLeadItem[];
   auditLogs: AuditLogItem[];
   wsFlows: CanvasFlow[];
   wsTemplates: WorkspaceTemplateItem[];
@@ -250,6 +259,9 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   );
   const [appointments, setAppointments] = useState<SuperAdminAppointment[]>(
     cached?.appointments ?? []
+  );
+  const [wsLeads, setWsLeads] = useState<WorkspaceLeadItem[]>(
+    cached?.wsLeads ?? []
   );
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(
     cached?.auditLogs ?? []
@@ -410,21 +422,32 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       q: searchQuery,
     }).toString();
 
-    const [stRes, apRes, audRes, evRes] = await Promise.all([
+    const [stRes, apRes, audRes, evRes, leadsRes] = await Promise.all([
       fetch(
         `/api/super-admin/statuses?workspaceId=${encodeURIComponent(matched.id)}`,
-        { cache: "no-store" }
+        { cache: "no-store", credentials: "include" }
       ),
-      fetch(`/api/super-admin/appointments?${qs}`, { cache: "no-store" }),
-      fetch(`/api/super-admin/audit-logs?${auditQs}`, { cache: "no-store" }),
+      fetch(`/api/super-admin/appointments?${qs}`, {
+        cache: "no-store",
+        credentials: "include",
+      }),
+      fetch(`/api/super-admin/audit-logs?${auditQs}`, {
+        cache: "no-store",
+        credentials: "include",
+      }),
       fetch(
         `/api/whatsapp/events?workspaceId=${encodeURIComponent(matched.id)}`,
-        { cache: "no-store" }
+        { cache: "no-store", credentials: "include" }
+      ),
+      fetch(
+        `/api/patients?workspaceId=${encodeURIComponent(matched.id)}`,
+        { cache: "no-store", credentials: "include" }
       ),
     ]);
 
     let nextStatuses: StatusItem[] = [];
     let nextAppointments: SuperAdminAppointment[] = [];
+    let nextLeads: WorkspaceLeadItem[] = [];
     let nextAuditLogs: AuditLogItem[] = [];
     let nextFlows: CanvasFlow[] = [];
     let nextWsTemplates: WorkspaceTemplateItem[] = [];
@@ -450,6 +473,13 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       };
       nextAppointments = apData.appointments ?? [];
       setAppointments(nextAppointments);
+    }
+    if (leadsRes.ok) {
+      const leadsData = (await leadsRes.json()) as {
+        patients?: WorkspaceLeadItem[];
+      };
+      nextLeads = leadsData.patients ?? [];
+      setWsLeads(nextLeads);
     }
     if (audRes.ok) {
       const audData = (await audRes.json()) as { logs?: AuditLogItem[] };
@@ -520,6 +550,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       workspace: matched,
       statuses: nextStatuses,
       appointments: nextAppointments,
+      wsLeads: nextLeads,
       auditLogs: nextAuditLogs,
       wsFlows: nextFlows,
       wsTemplates: nextWsTemplates,
@@ -1650,8 +1681,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 {[
                   {
-                    label: "Total Appointments",
-                    value: appointments.length,
+                    label: "Total Leads / Appointments",
+                    value: `${wsLeads.length} / ${appointments.length}`,
                     delta: "↗ 18%",
                     deltaBg: "text-emerald-600",
                     color: "#6E56CF",
@@ -1920,6 +1951,68 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                             >
                               Manage
                             </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* Workspace Leads / Contacts Table (includes Bulk-Uploaded Leads) */}
+          {activeTab === "appointments" && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-[15px] font-medium text-[#18181B]">
+                    Leads &amp; Contacts Directory
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] tabular-nums">
+                    {wsLeads.length}
+                  </span>
+                </div>
+                <span className="text-xs text-[#9CA3AF]">
+                  Includes bulk-uploaded &amp; booked leads
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#F2F4F7] text-[11px] font-medium uppercase tracking-wider text-[#9CA3AF]">
+                      <th className="py-3 px-6">Name</th>
+                      <th className="py-3 px-4">WhatsApp Number</th>
+                      <th className="py-3 px-4">Email ID</th>
+                      <th className="py-3 px-6 text-right">Added</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F4F7] text-[13px]">
+                    {wsLeads.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="py-10 text-center text-xs text-[#9CA3AF]"
+                        >
+                          No leads in this workspace yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      wsLeads.map((lead) => (
+                        <tr key={lead.id} className="hover:bg-[#FAFAFC]">
+                          <td className="py-3.5 px-6 font-medium text-[#18181B]">
+                            {lead.name}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-[#4B5563]">
+                            +{lead.phone.replace(/^\+/, "")}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-[#6B7280]">
+                            {lead.email || "—"}
+                          </td>
+                          <td className="py-3.5 px-6 text-right text-xs text-[#9CA3AF] tabular-nums">
+                            {lead.created_at
+                              ? new Date(lead.created_at).toLocaleDateString()
+                              : "—"}
                           </td>
                         </tr>
                       ))
@@ -4014,6 +4107,68 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                             >
                               Diff
                             </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* Workspace Leads / Contacts Table (includes Bulk-Uploaded Leads) */}
+          {activeTab === "appointments" && (
+            <section className="bg-white rounded-2xl border border-[#EAECF0] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-[15px] font-medium text-[#18181B]">
+                    Leads &amp; Contacts Directory
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-[#F3F0FF] text-[#6E56CF] tabular-nums">
+                    {wsLeads.length}
+                  </span>
+                </div>
+                <span className="text-xs text-[#9CA3AF]">
+                  Includes bulk-uploaded &amp; booked leads
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#F2F4F7] text-[11px] font-medium uppercase tracking-wider text-[#9CA3AF]">
+                      <th className="py-3 px-6">Name</th>
+                      <th className="py-3 px-4">WhatsApp Number</th>
+                      <th className="py-3 px-4">Email ID</th>
+                      <th className="py-3 px-6 text-right">Added</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F4F7] text-[13px]">
+                    {wsLeads.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="py-10 text-center text-xs text-[#9CA3AF]"
+                        >
+                          No leads in this workspace yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      wsLeads.map((lead) => (
+                        <tr key={lead.id} className="hover:bg-[#FAFAFC]">
+                          <td className="py-3.5 px-6 font-medium text-[#18181B]">
+                            {lead.name}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-[#4B5563]">
+                            +{lead.phone.replace(/^\+/, "")}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-[#6B7280]">
+                            {lead.email || "—"}
+                          </td>
+                          <td className="py-3.5 px-6 text-right text-xs text-[#9CA3AF] tabular-nums">
+                            {lead.created_at
+                              ? new Date(lead.created_at).toLocaleDateString()
+                              : "—"}
                           </td>
                         </tr>
                       ))

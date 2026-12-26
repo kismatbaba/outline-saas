@@ -35,7 +35,10 @@ export async function GET(request: NextRequest) {
   }
 
   const statuses = await pgListAppointmentStatuses(workspaceId);
-  return NextResponse.json({ statuses });
+  return NextResponse.json(
+    { statuses },
+    { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+  );
 }
 
 export async function POST(request: NextRequest) {

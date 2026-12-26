@@ -22,5 +22,8 @@ export async function GET(request: NextRequest) {
     q,
   });
 
-  return NextResponse.json({ logs });
+  return NextResponse.json(
+    { logs },
+    { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+  );
 }

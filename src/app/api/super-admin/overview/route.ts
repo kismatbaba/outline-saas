@@ -42,5 +42,7 @@ export async function GET() {
   }
 
   const overview = await pgGetSuperAdminOverview();
-  return NextResponse.json(overview);
+  return NextResponse.json(overview, {
+    headers: { "Cache-Control": "no-store, no-cache, must-revalidate" },
+  });
 }

@@ -1,14 +1,29 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getServerDb } from "@/lib/server-db";
-import { hasPostgres, pgListPatientsWithHistory } from "@/lib/pg-db";
+import {
+  DEFAULT_WORKSPACE_ID,
+  hasPostgres,
+  pgListPatientsWithHistory,
+} from "@/lib/pg-db";
+import { getSessionUser, normalizeSaasRole } from "@/lib/saas-auth";
 
 /**
- * GET /api/patients — List all patients with full appointment history & drip campaign status
+ * GET /api/patients — List all patients/leads with full appointment history & drip campaign status
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   if (hasPostgres()) {
-    const patients = await pgListPatientsWithHistory();
-    return NextResponse.json({ patients });
+    const user = await getSessionUser();
+    const requestedWsId = request.nextUrl.searchParams.get("workspaceId")?.trim();
+    const isSuperAdmin = user ? normalizeSaasRole(user.role) === "SUPER_ADMIN" : false;
+    const workspaceId = isSuperAdmin
+      ? requestedWsId || "all"
+      : user?.workspace_id || DEFAULT_WORKSPACE_ID;
+
+    const patients = await pgListPatientsWithHistory(workspaceId);
+    return NextResponse.json(
+      { patients },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
   }
 
   const db = getServerDb();

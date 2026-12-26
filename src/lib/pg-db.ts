@@ -1988,21 +1988,36 @@ export async function pgListPatientsWithHistory(
 ) {
   await ensurePgSchema();
   const sql = getSql();
+  const isAll = !workspaceId || workspaceId === "all";
 
-  const patientRows = await sql`
-    SELECT * FROM patients
-    WHERE workspace_id = ${workspaceId}
-    ORDER BY COALESCE(last_visit_at, created_at) DESC
-  `;
-  const apptRows = await sql`
-    SELECT * FROM appointments
-    WHERE workspace_id = ${workspaceId}
-    ORDER BY appointment_date DESC, created_at DESC
-  `;
-  const queueRows = await sql`
-    SELECT appointment_id, status FROM whatsapp_queue
-    WHERE workspace_id = ${workspaceId}
-  `;
+  const [patientRows, apptRows, queueRows] = await Promise.all([
+    isAll
+      ? sql`
+          SELECT * FROM patients
+          ORDER BY COALESCE(last_visit_at, created_at) DESC
+        `
+      : sql`
+          SELECT * FROM patients
+          WHERE workspace_id = ${workspaceId}
+          ORDER BY COALESCE(last_visit_at, created_at) DESC
+        `,
+    isAll
+      ? sql`
+          SELECT * FROM appointments
+          ORDER BY appointment_date DESC, created_at DESC
+        `
+      : sql`
+          SELECT * FROM appointments
+          WHERE workspace_id = ${workspaceId}
+          ORDER BY appointment_date DESC, created_at DESC
+        `,
+    isAll
+      ? sql`SELECT appointment_id, status FROM whatsapp_queue`
+      : sql`
+          SELECT appointment_id, status FROM whatsapp_queue
+          WHERE workspace_id = ${workspaceId}
+        `,
+  ]);
 
   const dripByAppt = new Map<
     string,
@@ -2444,11 +2459,12 @@ export async function pgDeleteAppointmentStatus(
 export async function pgGetSuperAdminOverview() {
   await ensurePgSchema();
   const sql = getSql();
-  const [wsRows, apptRows, msgRows, stRows, wsApptRows, wsMsgRows] = await Promise.all([
+  const [wsRows, apptRows, msgRows, stRows, leadRows, wsApptRows, wsMsgRows, wsLeadRows] = await Promise.all([
     sql`SELECT id, name, slug, industry, is_active, allow_admin_bulk_upload, created_at FROM workspaces ORDER BY created_at ASC`,
     sql`SELECT COUNT(*)::int AS cnt FROM appointments`,
     sql`SELECT COUNT(*)::int AS cnt FROM whatsapp_queue WHERE status = 'sent'`,
     sql`SELECT COUNT(*)::int AS cnt FROM appointment_statuses`,
+    sql`SELECT COUNT(*)::int AS cnt FROM patients`,
     sql`SELECT
           workspace_id,
           COUNT(*)::int AS appointments_count,
@@ -2461,6 +2477,12 @@ export async function pgGetSuperAdminOverview() {
           COUNT(*) FILTER (WHERE status = 'sent')::int AS messages_sent,
           MAX(COALESCE(sent_at, created_at)) AS last_msg_at
         FROM whatsapp_queue
+        GROUP BY workspace_id`,
+    sql`SELECT
+          workspace_id,
+          COUNT(*)::int AS leads_count,
+          MAX(created_at) AS last_lead_at
+        FROM patients
         GROUP BY workspace_id`,
   ]);
 
@@ -2484,24 +2506,38 @@ export async function pgGetSuperAdminOverview() {
     });
   }
 
+  const leadsByWs = new Map<string, { leadsCount: number; lastLeadAt: string | null }>();
+  for (const r of wsLeadRows) {
+    leadsByWs.set(r.workspace_id as string, {
+      leadsCount: Number(r.leads_count ?? 0),
+      lastLeadAt: r.last_lead_at ? new Date(r.last_lead_at as string).toISOString() : null,
+    });
+  }
+
   return {
     workspacesCount: wsRows.length,
     totalAppointments: Number(apptRows[0]?.cnt ?? 0),
+    totalLeads: Number(leadRows[0]?.cnt ?? 0),
     messagesSent: Number(msgRows[0]?.cnt ?? 0),
     statusesCount: Number(stRows[0]?.cnt ?? 0),
     workspaces: wsRows.map((w) => {
       const id = w.id as string;
       const apptStats = apptByWs.get(id);
       const msgStats = msgByWs.get(id);
+      const leadStats = leadsByWs.get(id);
       const appointmentsCount = apptStats?.appointmentsCount ?? 0;
+      const leadsCount = leadStats?.leadsCount ?? 0;
       const purchasedCount = apptStats?.purchasedCount ?? 0;
       const conversionRate =
         appointmentsCount > 0 ? Math.round((purchasedCount / appointmentsCount) * 100) : 0;
       const messagesSent = msgStats?.messagesSent ?? 0;
       const createdIso = w.created_at ? new Date(w.created_at as string).toISOString() : null;
-      const candidates = [apptStats?.lastApptAt, msgStats?.lastMsgAt, createdIso].filter(
-        (v): v is string => Boolean(v)
-      );
+      const candidates = [
+        apptStats?.lastApptAt,
+        msgStats?.lastMsgAt,
+        leadStats?.lastLeadAt,
+        createdIso,
+      ].filter((v): v is string => Boolean(v));
       candidates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
       return {
         id,
@@ -2511,6 +2547,7 @@ export async function pgGetSuperAdminOverview() {
         is_active: Boolean(w.is_active),
         allow_admin_bulk_upload: Boolean(w.allow_admin_bulk_upload),
         appointmentsCount,
+        leadsCount,
         purchasedCount,
         conversionRate,
         messagesSent,

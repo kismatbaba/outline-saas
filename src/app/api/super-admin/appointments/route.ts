@@ -21,5 +21,8 @@ export async function GET(request: NextRequest) {
     date,
     q,
   });
-  return NextResponse.json({ appointments });
+  return NextResponse.json(
+    { appointments },
+    { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+  );
 }
