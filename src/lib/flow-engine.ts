@@ -22,6 +22,7 @@ import {
   pgGetFlowsWithStats,
   pgGetPatientById,
   pgGetWaSettings,
+  pgGetWorkspaceTemplateByName,
   pgGetWorkspaceWabaSecretById,
   pgInsertAuditLog,
   pgUpsertPatientFlowSession,
@@ -391,16 +392,20 @@ async function executeNodeRecursive(params: {
       ? doctorAlertPhone
       : normalizeWhatsAppPhone(patient.phone);
 
-  const mappings =
-    node.variable_mappings && Object.keys(node.variable_mappings).length > 0
-      ? node.variable_mappings
-      : ({
-          "1": "patient_name",
-          "2": "appointment_date",
-          "3": "slot_time",
-        } as Record<string, VariableFieldKey>);
+  const syncedTpl =
+    hasPostgres() && flow.workspace_id && node.template_name?.trim()
+      ? await pgGetWorkspaceTemplateByName(
+          flow.workspace_id,
+          node.template_name.trim()
+        ).catch(() => null)
+      : null;
 
-  const templateParams = resolveStepParams(mappings, {
+  const fallbackFieldByIndex: Record<number, VariableFieldKey> = {
+    1: "patient_name",
+    2: "appointment_date",
+    3: "slot_time",
+  };
+  const resolverContext = {
     "lead.name": patient.name,
     "lead.phone": `+${patient.phone}`,
     "lead.email": patient.email,
@@ -418,7 +423,39 @@ async function executeNodeRecursive(params: {
     clinic_name: "Outline",
     doctor_name: "Workspace Owner",
     referral_code: patient.referral_code,
-  });
+  };
+
+  let templateParams: string[] = [];
+  if (syncedTpl) {
+    const bodyVarMatches = Array.from(
+      syncedTpl.body_text.matchAll(/\{\{(\d+)\}\}/g)
+    ).map((m) => Number(m[1]));
+    const maxVarIdx =
+      bodyVarMatches.length > 0 ? Math.max(...bodyVarMatches) : 0;
+
+    if (maxVarIdx === 0) {
+      templateParams = [];
+    } else {
+      const exactMappings: Record<string, VariableFieldKey> = {};
+      for (let i = 1; i <= maxVarIdx; i++) {
+        exactMappings[String(i)] =
+          node.variable_mappings?.[String(i)] ||
+          fallbackFieldByIndex[i] ||
+          "patient_name";
+      }
+      templateParams = resolveStepParams(exactMappings, resolverContext).map(
+        (v) => v.trim() || "-"
+      );
+    }
+  } else if (
+    node.variable_mappings &&
+    Object.keys(node.variable_mappings).length > 0
+  ) {
+    templateParams = resolveStepParams(
+      node.variable_mappings,
+      resolverContext
+    ).map((v) => v.trim() || "-");
+  }
 
   if (node.template_name?.trim()) {
     const qItem: DbWhatsAppQueueItem = {
@@ -455,6 +492,7 @@ async function executeNodeRecursive(params: {
         to: targetPhone,
         templateName: node.template_name,
         params: templateParams,
+        languageCode: syncedTpl?.language || "en",
         phoneNumberIdOverride: phoneNumberId,
         accessTokenOverride: accessToken,
       });

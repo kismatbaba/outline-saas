@@ -154,15 +154,19 @@ export async function sendWhatsAppTemplate({
     template: {
       name: templateName,
       language: { code: languageCode },
-      components:
-        params.length > 0
-          ? [
+      ...(params.length > 0
+        ? {
+            components: [
               {
                 type: "body",
-                parameters: params.map((text) => ({ type: "text", text })),
+                parameters: params.map((text) => ({
+                  type: "text",
+                  text: text || "-",
+                })),
               },
-            ]
-          : [],
+            ],
+          }
+        : {}),
     },
   };
 

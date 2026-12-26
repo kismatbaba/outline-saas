@@ -4294,6 +4294,34 @@ export async function pgUnassignLeadFromDate(input: {
   return true;
 }
 
+export async function pgGetWorkspaceTemplateByName(
+  workspaceId: string,
+  templateName: string
+): Promise<{
+  name: string;
+  language: string;
+  header_text: string | null;
+  body_text: string;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT name, language, header_text, body_text
+    FROM whatsapp_templates
+    WHERE workspace_id = ${workspaceId} AND name = ${templateName}
+    ORDER BY updated_at DESC
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    name: r.name as string,
+    language: (r.language as string | null) ?? "en",
+    header_text: (r.header_text as string | null) ?? null,
+    body_text: (r.body_text as string | null) ?? "",
+  };
+}
+
 export async function pgGetWorkspaceWabaSecretById(workspaceId: string): Promise<{
   waba_id: string;
   phone_number_id: string;
