@@ -837,6 +837,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
         `/api/super-admin/workspaces/${encodeURIComponent(slug)}/settings`,
         {
           method: "PATCH",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ allow_admin_bulk_upload: nextVal }),
         }

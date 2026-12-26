@@ -292,6 +292,7 @@ export default function SuperAdminOverviewPage() {
       `/api/super-admin/workspaces/${encodeURIComponent(wsSlug)}/settings`,
       {
         method: "PATCH",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ allow_admin_bulk_upload: nextVal }),
       }

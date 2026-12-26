@@ -14,6 +14,20 @@ export interface SessionUser {
 
 export const SESSION_COOKIE_NAME = "saas_session";
 
+export function normalizeSaasRole(raw?: string | null): SaasRole {
+  const cleaned = String(raw ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  if (cleaned === "SUPER_ADMIN" || cleaned === "SUPERADMIN") {
+    return "SUPER_ADMIN";
+  }
+  if (cleaned === "STAFF") {
+    return "STAFF";
+  }
+  return "ADMIN";
+}
+
 function getAuthSecret(): string {
   return (
     process.env.AUTH_SECRET?.trim() ||
@@ -75,7 +89,7 @@ export function verifySessionToken(token: string): SessionUser | null {
       id: parsed.id,
       email: parsed.email,
       name: parsed.name,
-      role: parsed.role,
+      role: normalizeSaasRole(parsed.role),
       workspace_id: parsed.workspace_id ?? null,
     };
   } catch {
@@ -106,7 +120,7 @@ export async function requireSuperAdmin(): Promise<
       ),
     };
   }
-  if (user.role !== "SUPER_ADMIN") {
+  if (normalizeSaasRole(user.role) !== "SUPER_ADMIN") {
     return {
       error: NextResponse.json(
         {

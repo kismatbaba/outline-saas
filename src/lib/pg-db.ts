@@ -2289,12 +2289,22 @@ export async function pgGetUserByEmail(email: string): Promise<{
   `;
   if (rows.length === 0) return null;
   const r = rows[0];
+  const rawRole = String(r.role ?? "ADMIN")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  const normalizedRole: "SUPER_ADMIN" | "ADMIN" | "STAFF" =
+    rawRole === "SUPER_ADMIN" || rawRole === "SUPERADMIN"
+      ? "SUPER_ADMIN"
+      : rawRole === "STAFF"
+        ? "STAFF"
+        : "ADMIN";
   return {
     id: r.id as string,
     email: r.email as string,
     name: r.name as string,
     password_hash: r.password_hash as string,
-    role: r.role as "SUPER_ADMIN" | "ADMIN" | "STAFF",
+    role: normalizedRole,
     workspace_id: (r.workspace_id as string | null) ?? null,
   };
 }
