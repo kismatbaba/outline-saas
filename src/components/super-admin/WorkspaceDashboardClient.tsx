@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Copy,
   CornerUpLeft,
+  Download,
   ExternalLink,
   GitBranch,
   LayoutGrid,
@@ -38,6 +39,7 @@ import {
   type CanvasFlow,
   type CanvasStep,
 } from "@/components/admin/FlowCanvas";
+import { downloadBulkUploadSampleXlsx } from "@/lib/bulk-upload-template";
 
 const FlowCanvas = dynamic(
   () => import("@/components/admin/FlowCanvas").then((m) => m.FlowCanvas),
@@ -890,18 +892,13 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       );
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
-        importedPatients?: number;
-        skippedRows?: number;
+        message?: string;
         error?: string;
       };
       if (res.ok && data.ok) {
         setBulkUploadModalOpen(false);
         setBulkFile(null);
-        showToast(
-          `Bulk upload complete: ${data.importedPatients ?? 0} lead(s) imported${
-            data.skippedRows ? `, ${data.skippedRows} skipped` : ""
-          }.`
-        );
+        showToast(data.message ?? "Bulk upload complete.");
         await fetchAllData();
       } else {
         showToast(data.error ?? `Bulk upload failed (HTTP ${res.status}).`);
@@ -4592,6 +4589,27 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
               onSubmit={handleSubmitBulkUpload}
               className="p-5 space-y-4 text-xs"
             >
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F9FAFB] border border-[#EAECF0] p-3">
+                <div>
+                  <p className="font-medium text-[#18181B]">
+                    Need the exact format?
+                  </p>
+                  <p className="text-[11px] text-[#6B7280] mt-0.5">
+                    3 columns: <code className="font-mono">Name</code>,{" "}
+                    <code className="font-mono">WhatsApp Number</code>,{" "}
+                    <code className="font-mono">Email ID</code>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadBulkUploadSampleXlsx}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E4DDFF] bg-[#F3F0FF] hover:bg-[#EAE4FF] text-[#6E56CF] px-3 py-1.5 text-[11px] font-medium cursor-pointer shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Sample Excel (.xlsx)
+                </button>
+              </div>
+
               <div>
                 <label className="block font-medium text-[#6B7280] mb-1.5">
                   Upload CSV or Excel (.xlsx) File
@@ -4604,10 +4622,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                   className="w-full rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-3 py-2 text-xs"
                 />
                 <p className="text-[11px] text-[#9CA3AF] mt-2">
-                  Required 3 columns only:{" "}
-                  <code className="font-mono text-[#18181B]">
-                    Name, WhatsApp Number, Email ID
-                  </code>
+                  Exact 3-field deduplication: rows are skipped only when Name +
+                  WhatsApp Number + Email ID all match.
                 </p>
               </div>
 

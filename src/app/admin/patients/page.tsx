@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Calendar, Loader2, Mail, Phone, Search, Upload, X } from "lucide-react";
+import { Calendar, Download, Loader2, Mail, Phone, Search, Upload, X } from "lucide-react";
+import { downloadBulkUploadSampleXlsx } from "@/lib/bulk-upload-template";
 import { formatShortDate } from "@/lib/slots";
 import { StatusBadge } from "@/components/admin/StatusBadge";
 import type { AppointmentStatus } from "@/lib/slots";
@@ -73,15 +74,29 @@ export default function AdminPatientsPage() {
 
   useEffect(() => {
     loadPatients();
-    fetch("/api/admin/workspace-permissions", { cache: "no-store" })
+    fetch(`/api/admin/workspace-permissions?t=${Date.now()}`, {
+      cache: "no-store",
+      credentials: "include",
+    })
       .then((res) => res.json())
       .then(
-        (data: { workspaceSlug?: string; allowBulkUpload?: boolean }) => {
+        (data: {
+          role?: string;
+          workspaceSlug?: string;
+          allowAdminBulkUpload?: boolean;
+          allowBulkUpload?: boolean;
+        }) => {
           if (data.workspaceSlug) setWorkspaceSlug(data.workspaceSlug);
-          setAllowBulkUpload(Boolean(data.allowBulkUpload));
+          const allowed =
+            data.role === "SUPER_ADMIN" ||
+            data.allowAdminBulkUpload === true ||
+            data.allowBulkUpload === true;
+          setAllowBulkUpload(allowed);
         }
       )
-      .catch(() => {});
+      .catch(() => {
+        setAllowBulkUpload(false);
+      });
   }, [loadPatients]);
 
   const handleBulkUpload = async (e: React.FormEvent) => {
@@ -98,18 +113,13 @@ export default function AdminPatientsPage() {
       );
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
-        importedPatients?: number;
-        skippedRows?: number;
+        message?: string;
         error?: string;
       };
       if (res.ok && data.ok) {
         setBulkModalOpen(false);
         setBulkFile(null);
-        setBulkMessage(
-          `Imported ${data.importedPatients ?? 0} lead(s)${
-            data.skippedRows ? `, ${data.skippedRows} skipped` : ""
-          }.`
-        );
+        setBulkMessage(data.message ?? "Bulk upload complete.");
         loadPatients();
       } else {
         setBulkMessage(data.error ?? "Bulk upload failed.");
@@ -387,6 +397,27 @@ export default function AdminPatientsPage() {
               </button>
             </div>
             <form onSubmit={handleBulkUpload} className="p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 p-3">
+                <div>
+                  <p className="font-medium text-slate-800">
+                    Need the exact format?
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    3 columns: <code className="font-mono">Name</code>,{" "}
+                    <code className="font-mono">WhatsApp Number</code>,{" "}
+                    <code className="font-mono">Email ID</code>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadBulkUploadSampleXlsx}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#0049C2] px-3 py-1.5 text-[11px] font-semibold cursor-pointer shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Sample Excel (.xlsx)
+                </button>
+              </div>
+
               <div>
                 <label className="block font-medium text-slate-600 mb-1.5">
                   Upload CSV or Excel (.xlsx) File
@@ -399,10 +430,8 @@ export default function AdminPatientsPage() {
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                 />
                 <p className="text-[11px] text-slate-500 mt-2">
-                  Required 3 columns only:{" "}
-                  <code className="font-mono text-slate-800">
-                    Name, WhatsApp Number, Email ID
-                  </code>
+                  Exact 3-field deduplication: rows are skipped only when Name +
+                  WhatsApp Number + Email ID all match.
                 </p>
               </div>
               <div className="flex items-center justify-end gap-2">

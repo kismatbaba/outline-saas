@@ -179,7 +179,7 @@ export async function POST(
       action: "BULK_DATA_UPLOADED",
       entityType: "WORKSPACE",
       entityId: workspace.id,
-      summary: `Bulk uploaded ${result.importedPatients} lead(s) from ${file.name} to ${workspace.name}`,
+      summary: `${result.message} (${file.name})`,
       metadata: { fileName: file.name, ...result },
     });
 

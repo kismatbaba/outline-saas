@@ -30,10 +30,17 @@ export async function GET() {
     user.role === "SUPER_ADMIN" ||
     (user.role === "ADMIN" && Boolean(ws?.allow_admin_bulk_upload));
 
-  return NextResponse.json({
-    role: user.role,
-    workspaceSlug: ws?.slug ?? "demo-clinic",
-    allowAdminBulkUpload: Boolean(ws?.allow_admin_bulk_upload),
-    allowBulkUpload,
-  });
+  return NextResponse.json(
+    {
+      role: user.role,
+      workspaceSlug: ws?.slug ?? "demo-clinic",
+      allowAdminBulkUpload: Boolean(ws?.allow_admin_bulk_upload),
+      allowBulkUpload,
+    },
+    {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    }
+  );
 }

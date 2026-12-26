@@ -111,14 +111,16 @@ export async function ensurePgSchema(): Promise<void> {
           EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'workspaces' AND column_name = 'allow_admin_bulk_upload'
-          ) AS has_bulk_upload_flag
+          ) AS has_bulk_upload_flag,
+          to_regclass('public.patients_ws_3field_idx') AS patients_3field_idx
       `;
       if (
         schemaCheck?.hidden_tbl &&
         schemaCheck?.templates_tbl &&
         schemaCheck?.flows_idx &&
         schemaCheck?.has_flow_versioning &&
-        schemaCheck?.has_bulk_upload_flag
+        schemaCheck?.has_bulk_upload_flag &&
+        schemaCheck?.patients_3field_idx
       ) {
         return;
       }
@@ -142,7 +144,16 @@ export async function ensurePgSchema(): Promise<void> {
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS last_visit_at TEXT`;
       await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_phone_key`;
       await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_referral_code_key`;
-      await sql`CREATE UNIQUE INDEX IF NOT EXISTS patients_ws_phone_idx ON patients(workspace_id, phone)`;
+      await sql`DROP INDEX IF EXISTS patients_ws_phone_idx`;
+      await sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS patients_ws_3field_idx
+        ON patients (
+          workspace_id,
+          LOWER(TRIM(name)),
+          regexp_replace(phone, '[^0-9]', '', 'g'),
+          LOWER(TRIM(COALESCE(email, '')))
+        )
+      `;
 
       await sql`
         CREATE TABLE IF NOT EXISTS appointments (
@@ -3056,78 +3067,83 @@ export async function pgBulkUploadWorkspaceLeads(
   workspaceId: string,
   rows: BulkUploadLeadRow[]
 ): Promise<{
-  importedPatients: number;
-  importedAppointments: number;
-  skippedRows: number;
-  errors: string[];
+  uploadedCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+  message: string;
 }> {
   await ensurePgSchema();
   const sql = getSql();
   const now = new Date().toISOString();
-  const todayStr = now.slice(0, 10);
 
-  let importedPatients = 0;
-  let importedAppointments = 0;
-  let skippedRows = 0;
-  const errors: string[] = [];
+  const existingRows = await sql`
+    SELECT
+      LOWER(TRIM(name)) AS norm_name,
+      regexp_replace(phone, '[^0-9]', '', 'g') AS norm_phone,
+      LOWER(TRIM(COALESCE(email, ''))) AS norm_email
+    FROM patients
+    WHERE workspace_id = ${workspaceId}
+  `;
+  const seenKeys = new Set<string>(
+    existingRows.map(
+      (r) =>
+        `${String(r.norm_name ?? "")}||${String(r.norm_phone ?? "")}||${String(r.norm_email ?? "")}`
+    )
+  );
+
+  let uploadedCount = 0;
+  let duplicateCount = 0;
+  let invalidCount = 0;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const cleanName = row.name?.trim() ?? "";
-    const cleanPhone = normalizeWhatsAppPhone(row.phone ?? "");
-    if (!cleanName || cleanPhone.length < 8) {
-      skippedRows += 1;
-      errors.push(`Row ${i + 1}: Missing valid name or phone.`);
+    const digitsOnly = normalizeWhatsAppPhone(row.phone ?? "").replace(
+      /\D/g,
+      ""
+    );
+    const cleanEmail = row.email?.trim() ?? "";
+
+    if (!cleanName || digitsOnly.length < 8) {
+      invalidCount += 1;
       continue;
     }
 
-    const cleanEmail = row.email?.trim() || `${cleanPhone}@import.local`;
-    const patient = await pgUpsertPatient(
-      {
-        name: cleanName,
-        phone: cleanPhone,
-        email: cleanEmail,
-      },
-      workspaceId
-    );
-    importedPatients += 1;
-
-    const hasApptData = Boolean(
-      row.appointment_date?.trim() ||
-        row.slot_time?.trim() ||
-        row.service?.trim() ||
-        row.status?.trim()
-    );
-    if (hasApptData) {
-      const apptId = `apt_bulk_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
-      const apptDate = row.appointment_date?.trim() || todayStr;
-      const slotTime = row.slot_time?.trim() || "Bulk Import";
-      const status = (row.status?.trim() || "BOOKED").toUpperCase();
-      const service = row.service?.trim() || null;
-      const notes = row.notes?.trim() || null;
-
-      await sql`
-        INSERT INTO appointments (
-          id, workspace_id, patient_id, appointment_date, slot_time, status,
-          treatment_reason, service_name, notes, created_at
-        ) VALUES (
-          ${apptId},
-          ${workspaceId},
-          ${patient.id},
-          ${apptDate},
-          ${slotTime},
-          ${status},
-          ${service},
-          ${service},
-          ${notes},
-          ${now}
-        )
-      `;
-      importedAppointments += 1;
+    const compositeKey = `${cleanName.toLowerCase()}||${digitsOnly}||${cleanEmail.toLowerCase()}`;
+    if (seenKeys.has(compositeKey)) {
+      duplicateCount += 1;
+      continue;
     }
+    seenKeys.add(compositeKey);
+
+    const id = `pat_bulk_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+    const refCode = `${cleanName
+      .replace(/[^a-zA-Z]/g, "")
+      .slice(0, 4)
+      .toUpperCase()
+      .padEnd(4, "X")}${digitsOnly.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+    await sql`
+      INSERT INTO patients (
+        id, workspace_id, name, phone, email, referral_code, drip_opt_in, custom_fields, created_at
+      ) VALUES (
+        ${id},
+        ${workspaceId},
+        ${cleanName},
+        ${digitsOnly},
+        ${cleanEmail},
+        ${refCode},
+        true,
+        '{}'::jsonb,
+        ${now}
+      )
+      ON CONFLICT DO NOTHING
+    `;
+    uploadedCount += 1;
   }
 
-  return { importedPatients, importedAppointments, skippedRows, errors };
+  const message = `Uploaded ${uploadedCount} records, removed ${duplicateCount} exact duplicates (matching Name + WhatsApp Number + Email ID), ${invalidCount} invalid rows`;
+  return { uploadedCount, duplicateCount, invalidCount, message };
 }
 
 export async function pgGetWorkspaceWabaConfig(slug: string): Promise<{
