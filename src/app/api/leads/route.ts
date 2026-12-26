@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasPostgres, pgCreateFrontendCalendarBooking } from "@/lib/pg-db";
+import {
+  hasPostgres,
+  pgCreateFrontendCalendarBooking,
+  pgInsertAuditLog,
+} from "@/lib/pg-db";
+import { emitEvent } from "@/lib/flow-engine";
 
 export async function POST(request: NextRequest) {
   let body: {
@@ -60,10 +65,61 @@ export async function POST(request: NextRequest) {
       note: body.note,
     });
 
+    let flowResult: {
+      matchedFlowsCount: number;
+      queuedCount: number;
+      error?: string;
+    } = { matchedFlowsCount: 0, queuedCount: 0 };
+
+    try {
+      const exec = await emitEvent("status:APPOINTMENT_BOOKED", {
+        patientId: booking.patientId,
+        appointmentId: booking.appointmentId,
+        payload: {
+          workspaceId: booking.workspaceId,
+          event: "status:APPOINTMENT_BOOKED",
+          contactId: booking.patientId,
+          phone: body.phone ?? "",
+          name,
+          email: body.email ?? "",
+          appointmentDate: booking.date,
+          timeSlot: booking.timeSlot,
+        },
+      });
+      flowResult = {
+        matchedFlowsCount: exec.matchedFlowsCount ?? 0,
+        queuedCount: exec.queued.length,
+      };
+    } catch (flowErr) {
+      flowResult.error =
+        flowErr instanceof Error ? flowErr.message : String(flowErr);
+    }
+
+    await pgInsertAuditLog({
+      actorUserId: booking.patientId,
+      actorName: name,
+      actorRole: "LEAD",
+      workspaceId: booking.workspaceId,
+      action: "FLOW_EVENT_EMITTED",
+      entityType: "FLOW",
+      entityId: booking.appointmentId,
+      summary: `Emitted status:APPOINTMENT_BOOKED — ${
+        flowResult.matchedFlowsCount > 0
+          ? `triggered ${flowResult.matchedFlowsCount} flow(s), queued/sent ${flowResult.queuedCount} message(s)`
+          : "no active matching flow"
+      }${flowResult.error ? ` (error: ${flowResult.error})` : ""}`,
+      metadata: {
+        event: "status:APPOINTMENT_BOOKED",
+        ...flowResult,
+      },
+    }).catch(() => {});
+
     return NextResponse.json(
       {
         ok: true,
         booking,
+        flowTriggered: flowResult.matchedFlowsCount > 0,
+        flowResult,
       },
       { status: 201 }
     );

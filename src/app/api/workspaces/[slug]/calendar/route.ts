@@ -4,10 +4,12 @@ import {
   hasPostgres,
   pgGetWorkspaceBySlug,
   pgGetWorkspaceCalendarMonth,
+  pgInsertAuditLog,
   pgScheduleLeadsOnDate,
   pgSearchWorkspaceLeadsForCalendar,
   pgUnassignLeadFromDate,
 } from "@/lib/pg-db";
+import { emitEvent } from "@/lib/flow-engine";
 
 async function authorizeWorkspaceAccess(slug: string) {
   const user = await getSessionUser();
@@ -152,6 +154,60 @@ export async function POST(
         role: auth.user.role,
       },
     });
+
+    const effectiveStatusKey = (body.status?.trim() || "APPOINTMENT_BOOKED")
+      .toUpperCase()
+      .replace(/^STATUS:/, "");
+    const eventName = `status:${effectiveStatusKey}`;
+
+    for (const appt of result.scheduledAppointments) {
+      let matchedFlowsCount = 0;
+      let queuedCount = 0;
+      let flowErrMsg: string | undefined;
+      try {
+        const exec = await emitEvent(eventName, {
+          patientId: appt.patientId,
+          appointmentId: appt.appointmentId,
+          payload: {
+            workspaceId: auth.workspace.id,
+            event: eventName,
+            contactId: appt.patientId,
+            phone: appt.phone,
+            name: appt.name,
+            email: appt.email,
+            appointmentDate: date,
+            timeSlot: body.timeSlot || "10:00 AM",
+          },
+        });
+        matchedFlowsCount = exec.matchedFlowsCount ?? 0;
+        queuedCount = exec.queued.length;
+      } catch (flowErr) {
+        flowErrMsg =
+          flowErr instanceof Error ? flowErr.message : String(flowErr);
+      }
+
+      await pgInsertAuditLog({
+        actorUserId: auth.user.id,
+        actorName: auth.user.name || auth.user.email,
+        actorRole: auth.user.role,
+        workspaceId: auth.workspace.id,
+        action: "FLOW_EVENT_EMITTED",
+        entityType: "FLOW",
+        entityId: appt.appointmentId,
+        summary: `Emitted ${eventName} for ${appt.name} — ${
+          matchedFlowsCount > 0
+            ? `triggered ${matchedFlowsCount} flow(s), queued/sent ${queuedCount} message(s)`
+            : "no active matching flow"
+        }${flowErrMsg ? ` (error: ${flowErrMsg})` : ""}`,
+        metadata: {
+          event: eventName,
+          matchedFlowsCount,
+          queuedCount,
+          error: flowErrMsg ?? null,
+        },
+      }).catch(() => {});
+    }
+
     return NextResponse.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
     return NextResponse.json(

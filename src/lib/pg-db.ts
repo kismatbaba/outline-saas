@@ -4126,6 +4126,13 @@ export async function pgScheduleLeadsOnDate(input: {
 }): Promise<{
   scheduledCount: number;
   skippedDuplicateCount: number;
+  scheduledAppointments: Array<{
+    appointmentId: string;
+    patientId: string;
+    name: string;
+    phone: string;
+    email: string;
+  }>;
 }> {
   await ensurePgSchema();
   const sql = getSql();
@@ -4191,8 +4198,15 @@ export async function pgScheduleLeadsOnDate(input: {
 
   let scheduledCount = 0;
   let skippedDuplicateCount = 0;
+  const scheduledAppointments: Array<{
+    appointmentId: string;
+    patientId: string;
+    name: string;
+    phone: string;
+    email: string;
+  }> = [];
   const cleanSlot = input.timeSlot?.trim() || "10:00 AM";
-  const cleanStatus = input.status?.trim() || "BOOKED";
+  const cleanStatus = input.status?.trim() || "APPOINTMENT_BOOKED";
   const cleanNote = input.note?.trim() || null;
 
   for (const leadId of targetLeadIds) {
@@ -4208,6 +4222,9 @@ export async function pgScheduleLeadsOnDate(input: {
       continue;
     }
 
+    const patRows = await sql`
+      SELECT name, phone, email FROM patients WHERE id = ${leadId} LIMIT 1
+    `;
     const apptId = `appt_cal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await sql`
       INSERT INTO appointments (
@@ -4226,6 +4243,13 @@ export async function pgScheduleLeadsOnDate(input: {
       )
     `;
     scheduledCount += 1;
+    scheduledAppointments.push({
+      appointmentId: apptId,
+      patientId: leadId,
+      name: (patRows[0]?.name as string | null) ?? "Lead",
+      phone: (patRows[0]?.phone as string | null) ?? "",
+      email: (patRows[0]?.email as string | null) ?? "",
+    });
   }
 
   await pgInsertAuditLog({
@@ -4239,7 +4263,7 @@ export async function pgScheduleLeadsOnDate(input: {
     summary: `Scheduled ${scheduledCount} lead(s) for ${input.date}${skippedDuplicateCount > 0 ? ` (${skippedDuplicateCount} already scheduled)` : ""}`,
   });
 
-  return { scheduledCount, skippedDuplicateCount };
+  return { scheduledCount, skippedDuplicateCount, scheduledAppointments };
 }
 
 export async function pgUnassignLeadFromDate(input: {
@@ -4268,6 +4292,35 @@ export async function pgUnassignLeadFromDate(input: {
   });
 
   return true;
+}
+
+export async function pgGetWorkspaceWabaSecretById(workspaceId: string): Promise<{
+  waba_id: string;
+  phone_number_id: string;
+  access_token: string;
+  alert_phone: string | null;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT
+      w.alert_phone,
+      COALESCE(c.waba_id, w.waba_id) AS waba_id,
+      COALESCE(c.phone_number_id, w.phone_number_id) AS phone_number_id,
+      c.access_token
+    FROM workspaces w
+    LEFT JOIN workspace_waba_configs c ON c.workspace_id = w.id
+    WHERE w.id = ${workspaceId}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    waba_id: (r.waba_id as string | null) ?? "",
+    phone_number_id: (r.phone_number_id as string | null) ?? "",
+    access_token: (r.access_token as string | null) ?? "",
+    alert_phone: (r.alert_phone as string | null) ?? null,
+  };
 }
 
 export async function pgCreateFrontendCalendarBooking(input: {
@@ -4353,7 +4406,7 @@ export async function pgCreateFrontendCalendarBooking(input: {
         ${cleanEmail},
         ${refCode},
         true,
-        'BOOKED',
+        'APPOINTMENT_BOOKED',
         'frontend_calendar_booking',
         ${dedupeKey},
         '{}'::jsonb,
@@ -4384,7 +4437,7 @@ export async function pgCreateFrontendCalendarBooking(input: {
       ${patientId},
       ${input.date},
       ${cleanSlot},
-      'BOOKED',
+      'APPOINTMENT_BOOKED',
       ${cleanService},
       ${cleanService},
       ${cleanNote},

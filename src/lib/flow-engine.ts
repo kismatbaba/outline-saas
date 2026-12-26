@@ -22,6 +22,7 @@ import {
   pgGetFlowsWithStats,
   pgGetPatientById,
   pgGetWaSettings,
+  pgGetWorkspaceWabaSecretById,
   pgUpsertPatientFlowSession,
   pgUpsertQueueItem,
 } from "@/lib/pg-db";
@@ -40,6 +41,7 @@ export interface EmitEventContext {
 export interface FlowExecutionResult {
   queued: DbWhatsAppQueueItem[];
   sessionsUpdated: number;
+  matchedFlowsCount?: number;
 }
 
 const EVENT_KEY_ALIASES: Record<string, string[]> = {
@@ -50,16 +52,37 @@ const EVENT_KEY_ALIASES: Record<string, string[]> = {
   manual_followup: ["MANUAL", "manual_followup"],
 };
 
+function normalizeEventMatchKey(raw?: string | null): string {
+  const cleaned = String(raw ?? "").trim().toUpperCase();
+  return cleaned.startsWith("STATUS:") ? cleaned.slice(7) : cleaned;
+}
+
 function flowMatchesEventKey(flow: DbDripFlow, eventKey: string): boolean {
   if (!flow.enabled) return false;
-  if (flow.trigger_config?.eventKey === eventKey) return true;
+  const normTarget = normalizeEventMatchKey(eventKey);
+  if (
+    flow.trigger_config?.eventKey === eventKey ||
+    normalizeEventMatchKey(flow.trigger_config?.eventKey) === normTarget
+  ) {
+    return true;
+  }
   const aliases = EVENT_KEY_ALIASES[eventKey] ?? [eventKey];
-  if (aliases.includes(flow.trigger_event)) return true;
+  if (
+    aliases.includes(flow.trigger_event) ||
+    normalizeEventMatchKey(flow.trigger_event) === normTarget
+  ) {
+    return true;
+  }
   const canonical = normalizeTriggerEvent(flow.trigger_event);
-  if (aliases.includes(canonical)) return true;
+  if (
+    aliases.includes(canonical) ||
+    normalizeEventMatchKey(canonical) === normTarget
+  ) {
+    return true;
+  }
   // Also allow BEFORE_APPOINTMENT flows to run when appointment_booked fires
   if (
-    eventKey === "appointment_booked" &&
+    (eventKey === "appointment_booked" || normTarget === "APPOINTMENT_BOOKED") &&
     canonical === "BEFORE_APPOINTMENT"
   ) {
     return true;
@@ -70,7 +93,8 @@ function flowMatchesEventKey(flow: DbDripFlow, eventKey: string): boolean {
       s.enabled &&
       s.node_type === "TRIGGER" &&
       s.trigger_type === "EVENT" &&
-      s.event_key === eventKey
+      (s.event_key === eventKey ||
+        normalizeEventMatchKey(s.event_key) === normTarget)
   );
 }
 
@@ -152,6 +176,7 @@ async function executeNodeRecursive(params: {
   appointment?: DbAppointment | null;
   doctorAlertPhone: string;
   phoneNumberId?: string;
+  accessToken?: string;
   parentScheduledAtMs: number;
   visited: Set<string>;
   queuedOut: DbWhatsAppQueueItem[];
@@ -166,6 +191,7 @@ async function executeNodeRecursive(params: {
     appointment,
     doctorAlertPhone,
     phoneNumberId,
+    accessToken,
     parentScheduledAtMs,
     visited,
     queuedOut,
@@ -263,6 +289,7 @@ async function executeNodeRecursive(params: {
         bodyText,
         options,
         phoneNumberIdOverride: phoneNumberId,
+        accessTokenOverride: accessToken,
       });
 
       const qItem: DbWhatsAppQueueItem = {
@@ -394,6 +421,7 @@ async function executeNodeRecursive(params: {
         templateName: node.template_name,
         params: templateParams,
         phoneNumberIdOverride: phoneNumberId,
+        accessTokenOverride: accessToken,
       });
       qItem.status = sendRes.ok ? "sent" : "failed";
       qItem.delivery_status = sendRes.ok ? "sent" : "failed";
@@ -462,24 +490,36 @@ export async function emitEvent(
     return { queued: [], sessionsUpdated: 0 };
   }
 
-  const flows = usePg
-    ? await pgGetFlowsWithStats()
-    : Array.from(db.dripFlows.values());
-  const settings = usePg ? await pgGetWaSettings() : db.whatsappSettings;
-  const doctorAlertPhone = usePg
-    ? await pgGetDoctorAlertPhone()
-    : settings.doctorAlertNumber ||
-      process.env.DOCTOR_ALERT_PHONE ||
-      "919893130360";
-
-  const queued: DbWhatsAppQueueItem[] = [];
-  const sessionsOut = { count: 0 };
-  const nowMs = Date.now();
-
   const targetWorkspaceId =
     appointment?.workspace_id ||
     (context.payload?.workspaceId as string | undefined) ||
     null;
+
+  const flows = usePg
+    ? await pgGetFlowsWithStats(targetWorkspaceId ?? undefined)
+    : Array.from(db.dripFlows.values());
+  const settings = usePg ? await pgGetWaSettings() : db.whatsappSettings;
+  const wabaSecret =
+    usePg && targetWorkspaceId
+      ? await pgGetWorkspaceWabaSecretById(targetWorkspaceId).catch(() => null)
+      : null;
+  const doctorAlertPhone =
+    wabaSecret?.alert_phone ||
+    (usePg
+      ? await pgGetDoctorAlertPhone()
+      : settings.doctorAlertNumber ||
+        process.env.DOCTOR_ALERT_PHONE ||
+        "919893130360");
+  const effectivePhoneNumberId =
+    wabaSecret?.phone_number_id || settings.phoneNumberId;
+  const effectiveAccessToken = wabaSecret?.access_token || undefined;
+
+  const queued: DbWhatsAppQueueItem[] = [];
+  const sessionsOut = { count: 0 };
+  let matchedFlowsCount = 0;
+  const nowMs = Date.now();
+
+  const normTargetEvent = normalizeEventMatchKey(eventKey);
 
   for (const rawFlow of flows) {
     const flow = resolveRuntimeFlow(rawFlow);
@@ -491,6 +531,7 @@ export async function emitEvent(
       continue;
     }
     if (!flowMatchesEventKey(flow, eventKey)) continue;
+    matchedFlowsCount += 1;
     const edges = getEffectiveEdges(flow);
 
     // Find all matching trigger source IDs (default "trigger" + any TRIGGER nodes for this eventKey)
@@ -499,9 +540,12 @@ export async function emitEvent(
     const aliases = EVENT_KEY_ALIASES[eventKey] ?? [eventKey];
     if (
       flow.trigger_config?.eventKey === eventKey ||
+      normalizeEventMatchKey(flow.trigger_config?.eventKey) === normTargetEvent ||
       aliases.includes(flow.trigger_event) ||
+      normalizeEventMatchKey(flow.trigger_event) === normTargetEvent ||
       aliases.includes(flowLevelCanonical) ||
-      (eventKey === "appointment_booked" &&
+      normalizeEventMatchKey(flowLevelCanonical) === normTargetEvent ||
+      ((eventKey === "appointment_booked" || normTargetEvent === "APPOINTMENT_BOOKED") &&
         flowLevelCanonical === "BEFORE_APPOINTMENT")
     ) {
       triggerNodeIds.add("trigger");
@@ -511,7 +555,8 @@ export async function emitEvent(
         s.enabled &&
         s.node_type === "TRIGGER" &&
         s.trigger_type === "EVENT" &&
-        s.event_key === eventKey
+        (s.event_key === eventKey ||
+          normalizeEventMatchKey(s.event_key) === normTargetEvent)
       ) {
         triggerNodeIds.add(s.id);
       }
@@ -532,7 +577,8 @@ export async function emitEvent(
           patient: patient!,
           appointment,
           doctorAlertPhone,
-          phoneNumberId: settings.phoneNumberId,
+          phoneNumberId: effectivePhoneNumberId,
+          accessToken: effectiveAccessToken,
           parentScheduledAtMs: nowMs,
           visited: new Set<string>(),
           queuedOut: queued,
@@ -542,7 +588,7 @@ export async function emitEvent(
     );
   }
 
-  return { queued, sessionsUpdated: sessionsOut.count };
+  return { queued, sessionsUpdated: sessionsOut.count, matchedFlowsCount };
 }
 
 function matchesEdgeBranch(
