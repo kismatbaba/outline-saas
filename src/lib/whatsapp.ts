@@ -2,6 +2,7 @@ export interface SendWhatsAppTemplateInput {
   to: string;
   templateName: string;
   params: string[];
+  headerParams?: string[];
   languageCode?: string;
   phoneNumberIdOverride?: string;
   accessTokenOverride?: string;
@@ -136,6 +137,7 @@ export async function sendWhatsAppTemplate({
   to,
   templateName,
   params,
+  headerParams = [],
   languageCode = "en",
   phoneNumberIdOverride,
   accessTokenOverride,
@@ -146,6 +148,26 @@ export async function sendWhatsAppTemplate({
     accessToken: accessTokenOverride,
   });
 
+  const components: Record<string, unknown>[] = [];
+  if (headerParams.length > 0) {
+    components.push({
+      type: "header",
+      parameters: headerParams.map((text) => ({
+        type: "text",
+        text: text || "there",
+      })),
+    });
+  }
+  if (params.length > 0) {
+    components.push({
+      type: "body",
+      parameters: params.map((text) => ({
+        type: "text",
+        text: text || "-",
+      })),
+    });
+  }
+
   const payload = {
     messaging_product: "whatsapp",
     recipient_type: "individual",
@@ -154,19 +176,7 @@ export async function sendWhatsAppTemplate({
     template: {
       name: templateName,
       language: { code: languageCode },
-      ...(params.length > 0
-        ? {
-            components: [
-              {
-                type: "body",
-                parameters: params.map((text) => ({
-                  type: "text",
-                  text: text || "-",
-                })),
-              },
-            ],
-          }
-        : {}),
+      ...(components.length > 0 ? { components } : {}),
     },
   };
 

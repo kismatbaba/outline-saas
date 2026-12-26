@@ -425,8 +425,27 @@ async function executeNodeRecursive(params: {
     referral_code: patient.referral_code,
   };
 
+  let headerParams: string[] = [];
   let templateParams: string[] = [];
   if (syncedTpl) {
+    const headerVarMatches = Array.from(
+      (syncedTpl.header_text ?? "").matchAll(/\{\{(\d+)\}\}/g)
+    ).map((m) => Number(m[1]));
+    const maxHeaderIdx =
+      headerVarMatches.length > 0 ? Math.max(...headerVarMatches) : 0;
+
+    if (maxHeaderIdx > 0) {
+      const headerMappings: Record<string, VariableFieldKey> = {};
+      for (let i = 1; i <= maxHeaderIdx; i++) {
+        headerMappings[String(i)] =
+          node.variable_mappings?.[`header_${i}`] ||
+          (i === 1 ? node.variable_mappings?.["1"] || "patient_name" : "patient_name");
+      }
+      headerParams = resolveStepParams(headerMappings, resolverContext).map(
+        (v, idx) => v.trim() || (idx === 0 ? "there" : "-")
+      );
+    }
+
     const bodyVarMatches = Array.from(
       syncedTpl.body_text.matchAll(/\{\{(\d+)\}\}/g)
     ).map((m) => Number(m[1]));
@@ -492,6 +511,7 @@ async function executeNodeRecursive(params: {
         to: targetPhone,
         templateName: node.template_name,
         params: templateParams,
+        headerParams,
         languageCode: syncedTpl?.language || "en",
         phoneNumberIdOverride: phoneNumberId,
         accessTokenOverride: accessToken,
