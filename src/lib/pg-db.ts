@@ -116,7 +116,11 @@ export async function ensurePgSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'patients' AND column_name = 'internal_notes'
           ) AS has_patient_profile_cols,
-          to_regclass('public.patients_ws_3field_idx') AS patients_3field_idx
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'patients' AND column_name = 'dedupe_key'
+          ) AS has_patient_dedupe_key,
+          to_regclass('public.patients_ws_dedupe_key_idx') AS patients_dedupe_idx
       `;
       if (
         schemaCheck?.hidden_tbl &&
@@ -125,7 +129,8 @@ export async function ensurePgSchema(): Promise<void> {
         schemaCheck?.has_flow_versioning &&
         schemaCheck?.has_bulk_upload_flag &&
         schemaCheck?.has_patient_profile_cols &&
-        schemaCheck?.patients_3field_idx
+        schemaCheck?.has_patient_dedupe_key &&
+        schemaCheck?.patients_dedupe_idx
       ) {
         return;
       }
@@ -151,17 +156,39 @@ export async function ensurePgSchema(): Promise<void> {
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS source TEXT`;
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS tags TEXT`;
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS internal_notes TEXT`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS dedupe_key TEXT`;
       await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_phone_key`;
       await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_referral_code_key`;
       await sql`DROP INDEX IF EXISTS patients_ws_phone_idx`;
+      await sql`DROP INDEX IF EXISTS patients_ws_3field_idx`;
+
+      // Backfill dedupe_key for existing rows
       await sql`
-        CREATE UNIQUE INDEX IF NOT EXISTS patients_ws_3field_idx
-        ON patients (
-          workspace_id,
-          LOWER(TRIM(name)),
-          regexp_replace(phone, '[^0-9]', '', 'g'),
-          LOWER(TRIM(COALESCE(email, '')))
+        UPDATE patients
+        SET dedupe_key = LOWER(TRIM(name)) || '|' || regexp_replace(phone, '[^0-9]', '', 'g') || '|' || LOWER(TRIM(COALESCE(email, '')))
+        WHERE dedupe_key IS NULL
+      `;
+
+      // One-time cleanup: remove exact duplicate rows keeping earliest created record per (workspace_id, dedupe_key)
+      await sql`
+        DELETE FROM patients
+        WHERE id IN (
+          SELECT id FROM (
+            SELECT id,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY workspace_id, dedupe_key
+                     ORDER BY created_at ASC, id ASC
+                   ) AS rn
+            FROM patients
+            WHERE dedupe_key IS NOT NULL
+          ) sub
+          WHERE sub.rn > 1
         )
+      `;
+
+      await sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS patients_ws_dedupe_key_idx
+        ON patients (workspace_id, dedupe_key)
       `;
 
       await sql`
@@ -1356,14 +1383,16 @@ export async function pgUpsertPatient(
     .padEnd(3, "X");
   const referralCode = `VIP-Card-${prefix}${normalizedPhone.slice(-4)}`;
 
+  const dedupeKey = `${input.name.trim().toLowerCase()}|${normalizedPhone.replace(/\D/g, "")}|${input.email.trim().toLowerCase()}`;
   await sql`
     INSERT INTO patients (
-      id, workspace_id, name, phone, email, referral_code, custom_fields, last_visit_at, created_at
+      id, workspace_id, name, phone, email, referral_code, dedupe_key, custom_fields, last_visit_at, created_at
     )
     VALUES (
       ${id}, ${workspaceId}, ${input.name.trim()}, ${normalizedPhone}, ${input.email.trim()},
-      ${referralCode}, ${JSON.stringify(input.customFields ?? {})}::jsonb, ${now}, ${now}
+      ${referralCode}, ${dedupeKey}, ${JSON.stringify(input.customFields ?? {})}::jsonb, ${now}, ${now}
     )
+    ON CONFLICT (workspace_id, dedupe_key) DO NOTHING
   `;
 
   return {
@@ -3128,14 +3157,16 @@ export async function pgBulkUploadWorkspaceLeads(
     SELECT
       LOWER(TRIM(name)) AS norm_name,
       regexp_replace(phone, '[^0-9]', '', 'g') AS norm_phone,
-      LOWER(TRIM(COALESCE(email, ''))) AS norm_email
+      LOWER(TRIM(COALESCE(email, ''))) AS norm_email,
+      dedupe_key
     FROM patients
     WHERE workspace_id = ${workspaceId}
   `;
   const seenKeys = new Set<string>(
     existingRows.map(
       (r) =>
-        `${String(r.norm_name ?? "")}||${String(r.norm_phone ?? "")}||${String(r.norm_email ?? "")}`
+        (r.dedupe_key as string | null) ||
+        `${String(r.norm_name ?? "")}|${String(r.norm_phone ?? "")}|${String(r.norm_email ?? "")}`
     )
   );
 
@@ -3145,52 +3176,57 @@ export async function pgBulkUploadWorkspaceLeads(
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    const cleanName = row.name?.trim() ?? "";
-    const digitsOnly = normalizeWhatsAppPhone(row.phone ?? "").replace(
-      /\D/g,
-      ""
-    );
-    const cleanEmail = row.email?.trim() ?? "";
+    const cleanName = (row.name ?? "").trim();
+    const normalizedName = cleanName.toLowerCase();
+    const normalizedPhone = (row.phone ?? "").replace(/\D/g, "");
+    const cleanEmail = (row.email ?? "").trim();
+    const normalizedEmail = cleanEmail.toLowerCase();
 
-    if (!cleanName || digitsOnly.length < 8) {
+    if (!cleanName || normalizedPhone.length < 8) {
       invalidCount += 1;
       continue;
     }
 
-    const compositeKey = `${cleanName.toLowerCase()}||${digitsOnly}||${cleanEmail.toLowerCase()}`;
-    if (seenKeys.has(compositeKey)) {
+    const dedupeKey = `${normalizedName}|${normalizedPhone}|${normalizedEmail}`;
+    if (seenKeys.has(dedupeKey)) {
       duplicateCount += 1;
       continue;
     }
-    seenKeys.add(compositeKey);
+    seenKeys.add(dedupeKey);
 
     const id = `pat_bulk_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
     const refCode = `${cleanName
       .replace(/[^a-zA-Z]/g, "")
       .slice(0, 4)
       .toUpperCase()
-      .padEnd(4, "X")}${digitsOnly.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      .padEnd(4, "X")}${normalizedPhone.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 
-    await sql`
+    const inserted = await sql`
       INSERT INTO patients (
         id, workspace_id, name, phone, email, referral_code, drip_opt_in,
-        current_status, source, custom_fields, created_at
+        current_status, source, dedupe_key, custom_fields, created_at
       ) VALUES (
         ${id},
         ${workspaceId},
         ${cleanName},
-        ${digitsOnly},
+        ${normalizedPhone},
         ${cleanEmail},
         ${refCode},
         true,
         'BOOKED',
         'Bulk Upload',
+        ${dedupeKey},
         '{}'::jsonb,
         ${now}
       )
-      ON CONFLICT DO NOTHING
+      ON CONFLICT (workspace_id, dedupe_key) DO NOTHING
+      RETURNING id
     `;
-    uploadedCount += 1;
+    if (inserted.length > 0) {
+      uploadedCount += 1;
+    } else {
+      duplicateCount += 1;
+    }
   }
 
   const message = `Uploaded ${uploadedCount} records, removed ${duplicateCount} exact duplicates (matching Name + WhatsApp Number + Email ID), ${invalidCount} invalid rows`;
@@ -3862,10 +3898,11 @@ export async function pgCreateWorkspaceContact(input: {
     .toUpperCase()
     .padEnd(4, "X")}${digitsOnly.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 
+  const dedupeKey = `${cleanName.toLowerCase()}|${digitsOnly}|${cleanEmail.toLowerCase()}`;
   await sql`
     INSERT INTO patients (
       id, workspace_id, name, phone, email, referral_code, drip_opt_in,
-      current_status, source, custom_fields, created_at
+      current_status, source, dedupe_key, custom_fields, created_at
     ) VALUES (
       ${id},
       ${input.workspaceId},
@@ -3876,6 +3913,7 @@ export async function pgCreateWorkspaceContact(input: {
       true,
       ${cleanStatus},
       ${cleanSource},
+      ${dedupeKey},
       '{}'::jsonb,
       ${now}
     )
