@@ -4269,3 +4269,152 @@ export async function pgUnassignLeadFromDate(input: {
 
   return true;
 }
+
+export async function pgCreateFrontendCalendarBooking(input: {
+  workspaceSlug?: string;
+  name: string;
+  phone: string;
+  email?: string;
+  service?: string;
+  date: string;
+  timeSlot?: string;
+  note?: string;
+}): Promise<{
+  appointmentId: string;
+  patientId: string;
+  workspaceId: string;
+  workspaceName: string;
+  date: string;
+  timeSlot: string;
+}> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const targetSlug = input.workspaceSlug?.trim() || "the-outline";
+
+  let wsRows = await sql`
+    SELECT id, name, slug FROM workspaces
+    WHERE slug = ${targetSlug}
+    LIMIT 1
+  `;
+  if (wsRows.length === 0) {
+    wsRows = await sql`
+      SELECT id, name, slug FROM workspaces
+      WHERE is_active = true
+      ORDER BY created_at ASC
+      LIMIT 1
+    `;
+  }
+  if (wsRows.length === 0) {
+    throw new Error("No active workspace is configured for bookings.");
+  }
+
+  const workspaceId = wsRows[0].id as string;
+  const workspaceName = wsRows[0].name as string;
+  const cleanName = input.name.trim();
+  const normPhone = normalizePhone(input.phone);
+  const cleanEmail = (input.email ?? "").trim();
+  const cleanService = input.service?.trim() || "Strategy & Consultation";
+  const cleanSlot = input.timeSlot?.trim() || "11:00 AM";
+  const cleanNote = input.note?.trim() || null;
+  const now = new Date().toISOString();
+
+  const dedupeKey = buildDedupeKey(cleanName, normPhone, cleanEmail);
+  let patientId: string;
+  const existingPat = await sql`
+    SELECT id FROM patients
+    WHERE workspace_id = ${workspaceId} AND dedupe_key = ${dedupeKey}
+    LIMIT 1
+  `;
+
+  if (existingPat.length > 0) {
+    patientId = existingPat[0].id as string;
+    await sql`
+      UPDATE patients
+      SET last_visit_at = ${now}
+      WHERE id = ${patientId}
+    `;
+  } else {
+    patientId = `pat_web_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const refCode = `${cleanName
+      .replace(/[^a-zA-Z]/g, "")
+      .slice(0, 4)
+      .toUpperCase()
+      .padEnd(4, "X")}${normPhone.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+    await sql`
+      INSERT INTO patients (
+        id, workspace_id, name, phone, email, referral_code, drip_opt_in,
+        current_status, source, dedupe_key, custom_fields, last_visit_at, created_at
+      ) VALUES (
+        ${patientId},
+        ${workspaceId},
+        ${cleanName},
+        ${normPhone},
+        ${cleanEmail},
+        ${refCode},
+        true,
+        'BOOKED',
+        'frontend_calendar_booking',
+        ${dedupeKey},
+        '{}'::jsonb,
+        ${now},
+        ${now}
+      )
+      ON CONFLICT (workspace_id, dedupe_key) DO NOTHING
+    `;
+
+    const checkPat = await sql`
+      SELECT id FROM patients
+      WHERE workspace_id = ${workspaceId} AND dedupe_key = ${dedupeKey}
+      LIMIT 1
+    `;
+    if (checkPat.length > 0) {
+      patientId = checkPat[0].id as string;
+    }
+  }
+
+  const appointmentId = `appt_web_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  await sql`
+    INSERT INTO appointments (
+      id, workspace_id, patient_id, appointment_date, slot_time, status,
+      treatment_reason, service_name, notes, created_at
+    ) VALUES (
+      ${appointmentId},
+      ${workspaceId},
+      ${patientId},
+      ${input.date},
+      ${cleanSlot},
+      'BOOKED',
+      ${cleanService},
+      ${cleanService},
+      ${cleanNote},
+      ${now}
+    )
+  `;
+
+  await pgInsertAuditLog({
+    actorUserId: null,
+    actorName: cleanName,
+    actorRole: "LEAD",
+    workspaceId,
+    action: "FRONTEND_CALENDAR_BOOKING",
+    entityType: "BOOKING",
+    entityId: appointmentId,
+    summary: `Booked visit for ${cleanName} (+${normPhone}) on ${input.date} at ${cleanSlot}`,
+    metadata: {
+      source: "frontend_calendar_booking",
+      service: cleanService,
+      date: input.date,
+      timeSlot: cleanSlot,
+    },
+  });
+
+  return {
+    appointmentId,
+    patientId,
+    workspaceId,
+    workspaceName,
+    date: input.date,
+    timeSlot: cleanSlot,
+  };
+}
