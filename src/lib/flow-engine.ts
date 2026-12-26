@@ -294,6 +294,31 @@ async function executeNodeRecursive(params: {
         accessTokenOverride: accessToken,
       });
 
+      if (hasPostgres()) {
+        await pgInsertAuditLog({
+          actorUserId: patient.id,
+          actorName: patient.name,
+          actorRole: "SYSTEM",
+          workspaceId: flow.workspace_id ?? null,
+          action: sendResult.ok
+            ? "WHATSAPP_SEND_SUCCESS"
+            : "WHATSAPP_SEND_FAILED",
+          entityType: "WHATSAPP_MESSAGE",
+          entityId: sendResult.messageId ?? node.id,
+          summary: sendResult.ok
+            ? `Meta accepted interactive choice to +${targetPhone} (id: ${sendResult.messageId ?? "n/a"}${sendResult.simulated ? ", SIMULATED" : ""})`
+            : `Meta rejected interactive choice to +${targetPhone}: ${sendResult.error || "Unknown error"}`,
+          metadata: {
+            flowId: flow.id,
+            flowName: flow.name,
+            to: targetPhone,
+            messageId: sendResult.messageId ?? null,
+            simulated: sendResult.simulated,
+            error: sendResult.error ?? null,
+          },
+        }).catch(() => {});
+      }
+
       const qItem: DbWhatsAppQueueItem = {
         id: `wq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         appointment_id: appointment?.id ?? `evt_${Date.now()}`,
@@ -417,10 +442,12 @@ async function executeNodeRecursive(params: {
       created_at: nowIso,
     };
 
+    const delayNum = Number(node.delay_value ?? 0);
     const shouldSendSync =
       (isImmediateNow ||
         node.timing_mode === "IMMEDIATE" ||
-        node.delay_value === 0) &&
+        node.timing_direction === "immediate" ||
+        delayNum === 0) &&
       parentScheduledAtMs <= nowMs + 1000;
 
     if (shouldSendSync) {
@@ -469,6 +496,27 @@ async function executeNodeRecursive(params: {
           },
         }).catch(() => {});
       }
+    } else if (hasPostgres()) {
+      await pgInsertAuditLog({
+        actorUserId: patient.id,
+        actorName: patient.name,
+        actorRole: "SYSTEM",
+        workspaceId: flow.workspace_id ?? null,
+        action: "WHATSAPP_STEP_QUEUED",
+        entityType: "WHATSAPP_MESSAGE",
+        entityId: qItem.id,
+        summary: `Queued "${node.template_name}" for +${targetPhone} at ${scheduledAt} (timing: ${node.timing_mode ?? node.timing_direction ?? "delay"}, value: ${delayNum} ${node.delay_unit ?? "minutes"})`,
+        metadata: {
+          flowId: flow.id,
+          flowName: flow.name,
+          templateName: node.template_name,
+          to: targetPhone,
+          scheduledAt,
+          timingMode: node.timing_mode ?? null,
+          delayValue: node.delay_value ?? null,
+          delayUnit: node.delay_unit ?? null,
+        },
+      }).catch(() => {});
     }
 
     await saveQueueItem(qItem);
@@ -563,6 +611,8 @@ export async function emitEvent(
   }> = [];
 
   for (const rawFlow of flows) {
+    // Only trigger published flows so draft flows never match live events
+    if (!rawFlow.published_graph_json) continue;
     const flow = resolveRuntimeFlow(rawFlow);
     if (
       targetWorkspaceId &&
@@ -574,7 +624,7 @@ export async function emitEvent(
     if (!flowMatchesEventKey(flow, eventKey)) continue;
     matchingEntries.push({
       flow,
-      published: Boolean(rawFlow.published_graph_json),
+      published: true,
     });
   }
 
