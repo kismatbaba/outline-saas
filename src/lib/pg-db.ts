@@ -620,7 +620,6 @@ export async function ensurePgSchema(): Promise<void> {
       await sql`DELETE FROM clinic_settings WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
       await sql`DELETE FROM workspace_hidden_statuses WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
       await sql`DELETE FROM appointment_statuses WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
-      await sql`DELETE FROM flow_events WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
       await sql`DELETE FROM audit_logs WHERE workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
       await sql`DELETE FROM users WHERE id IN ('usr_clinic_admin', 'usr_coaching_admin') OR workspace_id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
       await sql`DELETE FROM workspaces WHERE id IN ('ws_demo_clinic', 'ws_demo_coaching')`;
