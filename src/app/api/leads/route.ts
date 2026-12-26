@@ -68,6 +68,7 @@ export async function POST(request: NextRequest) {
     let flowResult: {
       matchedFlowsCount: number;
       queuedCount: number;
+      matchedFlows?: Array<{ id: string; name: string; published: boolean }>;
       error?: string;
     } = { matchedFlowsCount: 0, queuedCount: 0 };
 
@@ -89,11 +90,17 @@ export async function POST(request: NextRequest) {
       flowResult = {
         matchedFlowsCount: exec.matchedFlowsCount ?? 0,
         queuedCount: exec.queued.length,
+        matchedFlows: exec.matchedFlows ?? [],
       };
     } catch (flowErr) {
       flowResult.error =
         flowErr instanceof Error ? flowErr.message : String(flowErr);
     }
+
+    const matchedLabel =
+      flowResult.matchedFlows && flowResult.matchedFlows.length > 0
+        ? ` [${flowResult.matchedFlows.map((f) => `${f.name} (${f.id})`).join(", ")}]`
+        : "";
 
     await pgInsertAuditLog({
       actorUserId: booking.patientId,
@@ -105,7 +112,7 @@ export async function POST(request: NextRequest) {
       entityId: booking.appointmentId,
       summary: `Emitted status:APPOINTMENT_BOOKED — ${
         flowResult.matchedFlowsCount > 0
-          ? `triggered ${flowResult.matchedFlowsCount} flow(s), queued/sent ${flowResult.queuedCount} message(s)`
+          ? `matched ${flowResult.matchedFlowsCount} flow(s)${matchedLabel}, processed ${flowResult.queuedCount} message(s)`
           : "no active matching flow"
       }${flowResult.error ? ` (error: ${flowResult.error})` : ""}`,
       metadata: {

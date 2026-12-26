@@ -163,6 +163,8 @@ export async function POST(
     for (const appt of result.scheduledAppointments) {
       let matchedFlowsCount = 0;
       let queuedCount = 0;
+      let matchedFlows: Array<{ id: string; name: string; published: boolean }> =
+        [];
       let flowErrMsg: string | undefined;
       try {
         const exec = await emitEvent(eventName, {
@@ -181,10 +183,16 @@ export async function POST(
         });
         matchedFlowsCount = exec.matchedFlowsCount ?? 0;
         queuedCount = exec.queued.length;
+        matchedFlows = exec.matchedFlows ?? [];
       } catch (flowErr) {
         flowErrMsg =
           flowErr instanceof Error ? flowErr.message : String(flowErr);
       }
+
+      const matchedLabel =
+        matchedFlows.length > 0
+          ? ` [${matchedFlows.map((f) => `${f.name} (${f.id})`).join(", ")}]`
+          : "";
 
       await pgInsertAuditLog({
         actorUserId: auth.user.id,
@@ -196,12 +204,13 @@ export async function POST(
         entityId: appt.appointmentId,
         summary: `Emitted ${eventName} for ${appt.name} — ${
           matchedFlowsCount > 0
-            ? `triggered ${matchedFlowsCount} flow(s), queued/sent ${queuedCount} message(s)`
+            ? `matched ${matchedFlowsCount} flow(s)${matchedLabel}, processed ${queuedCount} message(s)`
             : "no active matching flow"
         }${flowErrMsg ? ` (error: ${flowErrMsg})` : ""}`,
         metadata: {
           event: eventName,
           matchedFlowsCount,
+          matchedFlows,
           queuedCount,
           error: flowErrMsg ?? null,
         },

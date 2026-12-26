@@ -10,8 +10,10 @@ export interface SendWhatsAppTemplateInput {
 export interface SendWhatsAppTemplateResult {
   ok: boolean;
   simulated: boolean;
+  httpStatus?: number;
   messageId?: string;
   payload?: Record<string, unknown>;
+  rawResponse?: unknown;
   error?: string;
   errorCode?: number;
   errorSubcode?: number;
@@ -34,8 +36,11 @@ export function getWhatsAppEnvConfig(overrides?: {
   accessToken?: string;
   appId?: string;
 }): WhatsAppEnvConfig {
+  const hasWorkspaceOverride = Boolean(
+    overrides?.phoneNumberId?.trim() && overrides?.accessToken?.trim()
+  );
   return {
-    demoMode: process.env.DEMO_MODE?.trim() === "true",
+    demoMode: process.env.DEMO_MODE?.trim() === "true" && !hasWorkspaceOverride,
     apiVersion: process.env.WHATSAPP_API_VERSION?.trim() || "v25.0",
     appId: overrides?.appId?.trim() || process.env.WHATSAPP_APP_ID?.trim() || "",
     wabaId:
@@ -213,7 +218,9 @@ export async function sendWhatsAppTemplate({
       return {
         ok: false,
         simulated: false,
+        httpStatus: response.status,
         payload,
+        rawResponse: data,
         error: metaErr.message,
         errorCode: metaErr.code,
         errorSubcode: metaErr.subcode,
@@ -225,8 +232,10 @@ export async function sendWhatsAppTemplate({
     return {
       ok: true,
       simulated: false,
+      httpStatus: response.status,
       messageId: data?.messages?.[0]?.id,
       payload,
+      rawResponse: data,
     };
   } catch (err) {
     return {
@@ -362,7 +371,9 @@ export async function sendWhatsAppInteractiveChoice({
       return {
         ok: false,
         simulated: false,
+        httpStatus: response.status,
         payload,
+        rawResponse: data,
         error: metaErr.message,
         errorCode: metaErr.code,
         errorSubcode: metaErr.subcode,
@@ -374,8 +385,10 @@ export async function sendWhatsAppInteractiveChoice({
     return {
       ok: true,
       simulated: false,
+      httpStatus: response.status,
       messageId: data?.messages?.[0]?.id,
       payload,
+      rawResponse: data,
     };
   } catch (err) {
     return {

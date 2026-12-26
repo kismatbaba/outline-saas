@@ -23,6 +23,7 @@ import {
   pgGetPatientById,
   pgGetWaSettings,
   pgGetWorkspaceWabaSecretById,
+  pgInsertAuditLog,
   pgUpsertPatientFlowSession,
   pgUpsertQueueItem,
 } from "@/lib/pg-db";
@@ -42,6 +43,7 @@ export interface FlowExecutionResult {
   queued: DbWhatsAppQueueItem[];
   sessionsUpdated: number;
   matchedFlowsCount?: number;
+  matchedFlows?: Array<{ id: string; name: string; published: boolean }>;
 }
 
 const EVENT_KEY_ALIASES: Record<string, string[]> = {
@@ -415,7 +417,13 @@ async function executeNodeRecursive(params: {
       created_at: nowIso,
     };
 
-    if (isImmediateNow && scheduledMs <= nowMs + 1000) {
+    const shouldSendSync =
+      (isImmediateNow ||
+        node.timing_mode === "IMMEDIATE" ||
+        node.delay_value === 0) &&
+      parentScheduledAtMs <= nowMs + 1000;
+
+    if (shouldSendSync) {
       const sendRes = await sendWhatsAppTemplate({
         to: targetPhone,
         templateName: node.template_name,
@@ -432,6 +440,35 @@ async function executeNodeRecursive(params: {
         : sendRes.errorCode
           ? `(#${sendRes.errorCode}) ${sendRes.error ?? "Failed"}`
           : (sendRes.error ?? "Failed");
+
+      if (hasPostgres()) {
+        await pgInsertAuditLog({
+          actorUserId: patient.id,
+          actorName: patient.name,
+          actorRole: "SYSTEM",
+          workspaceId: flow.workspace_id ?? null,
+          action: sendRes.ok ? "WHATSAPP_SEND_SUCCESS" : "WHATSAPP_SEND_FAILED",
+          entityType: "WHATSAPP_MESSAGE",
+          entityId: sendRes.messageId ?? qItem.id,
+          summary: sendRes.ok
+            ? `Meta accepted "${node.template_name}" to +${targetPhone} (HTTP ${sendRes.httpStatus ?? 200}, id: ${sendRes.messageId ?? "n/a"}${sendRes.simulated ? ", SIMULATED" : ""})`
+            : `Meta rejected "${node.template_name}" to +${targetPhone} (HTTP ${sendRes.httpStatus ?? "ERR"}): ${sendRes.errorDetails || sendRes.error || "Unknown error"}`,
+          metadata: {
+            flowId: flow.id,
+            flowName: flow.name,
+            templateName: node.template_name,
+            to: targetPhone,
+            httpStatus: sendRes.httpStatus ?? null,
+            messageId: sendRes.messageId ?? null,
+            simulated: sendRes.simulated,
+            error: sendRes.error ?? null,
+            errorCode: sendRes.errorCode ?? null,
+            errorSubcode: sendRes.errorSubcode ?? null,
+            errorDetails: sendRes.errorDetails ?? null,
+            rawResponse: sendRes.rawResponse ?? null,
+          },
+        }).catch(() => {});
+      }
     }
 
     await saveQueueItem(qItem);
@@ -516,10 +553,14 @@ export async function emitEvent(
 
   const queued: DbWhatsAppQueueItem[] = [];
   const sessionsOut = { count: 0 };
-  let matchedFlowsCount = 0;
   const nowMs = Date.now();
 
   const normTargetEvent = normalizeEventMatchKey(eventKey);
+
+  const matchingEntries: Array<{
+    flow: DbDripFlow;
+    published: boolean;
+  }> = [];
 
   for (const rawFlow of flows) {
     const flow = resolveRuntimeFlow(rawFlow);
@@ -531,7 +572,28 @@ export async function emitEvent(
       continue;
     }
     if (!flowMatchesEventKey(flow, eventKey)) continue;
-    matchedFlowsCount += 1;
+    matchingEntries.push({
+      flow,
+      published: Boolean(rawFlow.published_graph_json),
+    });
+  }
+
+  const matchedFlows = matchingEntries.map((m) => ({
+    id: m.flow.id,
+    name: m.flow.name,
+    published: m.published,
+  }));
+
+  // Deduplicate: run only the primary published flow (or first active flow if none published)
+  const publishedMatches = matchingEntries.filter((m) => m.published);
+  const flowsToRun =
+    publishedMatches.length > 0
+      ? [publishedMatches[0].flow]
+      : matchingEntries.length > 0
+        ? [matchingEntries[0].flow]
+        : [];
+
+  for (const flow of flowsToRun) {
     const edges = getEffectiveEdges(flow);
 
     // Find all matching trigger source IDs (default "trigger" + any TRIGGER nodes for this eventKey)
@@ -588,7 +650,12 @@ export async function emitEvent(
     );
   }
 
-  return { queued, sessionsUpdated: sessionsOut.count, matchedFlowsCount };
+  return {
+    queued,
+    sessionsUpdated: sessionsOut.count,
+    matchedFlowsCount: matchedFlows.length,
+    matchedFlows,
+  };
 }
 
 function matchesEdgeBranch(
