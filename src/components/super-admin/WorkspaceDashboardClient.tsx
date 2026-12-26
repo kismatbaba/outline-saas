@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
+import { LeadCalendar } from "@/components/LeadCalendar";
 import { WorkspaceCredentialsCard } from "@/components/super-admin/WorkspaceCredentialsCard";
 import { Inter } from "next/font/google";
 import {
@@ -247,6 +248,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const validTabs: Level2NavTab[] = [
     "overview",
     "appointments",
+    "calendar",
     "statuses",
     "flows",
     "templates",
@@ -1993,6 +1995,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
               </div>
             </section>
           )}
+
+          {activeTab === "calendar" && <LeadCalendar slug={slug} />}
 
           {/* Workspace Leads / Contacts Table (includes Bulk-Uploaded Leads) */}
           {activeTab === "appointments" && (
@@ -4243,6 +4247,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
               </div>
             </section>
           )}
+
+          {activeTab === "calendar" && <LeadCalendar slug={slug} />}
 
           {/* Workspace Leads / Contacts Table (includes Bulk-Uploaded Leads) */}
           {activeTab === "appointments" && (

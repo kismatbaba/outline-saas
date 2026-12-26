@@ -21,6 +21,7 @@ export type Level1NavTab = "customers" | "overview" | "audit" | "settings";
 export type Level2NavTab =
   | "overview"
   | "appointments"
+  | "calendar"
   | "contacts"
   | "statuses"
   | "flows"
@@ -84,6 +85,7 @@ export function SuperAdminSidebar({
   }> = [
     { id: "overview", label: "Overview", icon: LayoutGrid },
     { id: "appointments", label: "Appointments", icon: CalendarDays },
+    { id: "calendar", label: "Calendar", icon: CalendarDays },
     { id: "contacts", label: "Contacts / Leads", icon: Users },
     { id: "statuses", label: "Statuses", icon: Tag },
     { id: "flows", label: "WhatsApp Flows", icon: GitBranch },

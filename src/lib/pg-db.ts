@@ -4017,3 +4017,255 @@ export async function pgCreateWorkspaceAdminUser(input: {
     created_at: now,
   };
 }
+
+export interface CalendarScheduledEntry {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  patient_phone: string;
+  patient_email: string;
+  appointment_date: string;
+  slot_time: string;
+  status: string;
+  notes: string;
+}
+
+export async function pgGetWorkspaceCalendarMonth(
+  workspaceId: string,
+  month: string
+): Promise<{
+  entries: CalendarScheduledEntry[];
+  statuses: AppointmentStatusItem[];
+}> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const prefix = `${month}%`;
+  const [rows, statuses] = await Promise.all([
+    sql`
+      SELECT
+        a.id,
+        a.patient_id,
+        p.name AS patient_name,
+        p.phone AS patient_phone,
+        p.email AS patient_email,
+        a.appointment_date,
+        a.slot_time,
+        a.status,
+        a.notes
+      FROM appointments a
+      INNER JOIN patients p ON p.id = a.patient_id
+      WHERE a.workspace_id = ${workspaceId}
+        AND a.appointment_date LIKE ${prefix}
+      ORDER BY a.appointment_date ASC, a.slot_time ASC, a.created_at ASC
+    `,
+    pgListAppointmentStatuses(workspaceId),
+  ]);
+
+  return {
+    entries: rows.map((r) => ({
+      id: r.id as string,
+      patient_id: r.patient_id as string,
+      patient_name: (r.patient_name as string | null) ?? "Lead",
+      patient_phone: (r.patient_phone as string | null) ?? "",
+      patient_email: (r.patient_email as string | null) ?? "",
+      appointment_date: r.appointment_date as string,
+      slot_time: (r.slot_time as string | null) ?? "",
+      status: (r.status as string | null) ?? "BOOKED",
+      notes: (r.notes as string | null) ?? "",
+    })),
+    statuses,
+  };
+}
+
+export async function pgSearchWorkspaceLeadsForCalendar(
+  workspaceId: string,
+  search: string
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const q = search.trim();
+  const rows = q
+    ? await sql`
+        SELECT id, name, phone, email, current_status
+        FROM patients
+        WHERE workspace_id = ${workspaceId}
+          AND (
+            name ILIKE ${"%" + q + "%"}
+            OR phone ILIKE ${"%" + q + "%"}
+            OR COALESCE(email, '') ILIKE ${"%" + q + "%"}
+          )
+        ORDER BY created_at DESC
+        LIMIT 60
+      `
+    : await sql`
+        SELECT id, name, phone, email, current_status
+        FROM patients
+        WHERE workspace_id = ${workspaceId}
+        ORDER BY created_at DESC
+        LIMIT 60
+      `;
+
+  return rows.map((r) => ({
+    id: r.id as string,
+    name: r.name as string,
+    phone: r.phone as string,
+    email: (r.email as string | null) ?? "",
+    current_status: (r.current_status as string | null) ?? "BOOKED",
+  }));
+}
+
+export async function pgScheduleLeadsOnDate(input: {
+  workspaceId: string;
+  date: string;
+  leadIds?: string[];
+  quickAdd?: { name: string; phone: string; email?: string };
+  timeSlot?: string;
+  status?: string;
+  note?: string;
+  actor: { id: string; name: string; email: string; role: string };
+}): Promise<{
+  scheduledCount: number;
+  skippedDuplicateCount: number;
+}> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const now = new Date().toISOString();
+  const targetLeadIds = new Set<string>(
+    (input.leadIds ?? []).map((id) => id.trim()).filter(Boolean)
+  );
+
+  if (input.quickAdd) {
+    const cleanName = input.quickAdd.name.trim();
+    const normPhone = normalizePhone(input.quickAdd.phone);
+    const cleanEmail = (input.quickAdd.email ?? "").trim();
+    if (!cleanName || normPhone.length < 8) {
+      throw new Error(
+        "Quick Add requires a valid Name and WhatsApp Number (min 8 digits)."
+      );
+    }
+    const dedupeKey = buildDedupeKey(cleanName, normPhone, cleanEmail);
+    const existing = await sql`
+      SELECT id FROM patients
+      WHERE workspace_id = ${input.workspaceId} AND dedupe_key = ${dedupeKey}
+      LIMIT 1
+    `;
+    if (existing.length > 0) {
+      targetLeadIds.add(existing[0].id as string);
+    } else {
+      const newPatId = `pat_cal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const refCode = `${cleanName
+        .replace(/[^a-zA-Z]/g, "")
+        .slice(0, 4)
+        .toUpperCase()
+        .padEnd(4, "X")}${normPhone.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      await sql`
+        INSERT INTO patients (
+          id, workspace_id, name, phone, email, referral_code, drip_opt_in,
+          current_status, source, dedupe_key, custom_fields, created_at
+        ) VALUES (
+          ${newPatId},
+          ${input.workspaceId},
+          ${cleanName},
+          ${normPhone},
+          ${cleanEmail},
+          ${refCode},
+          true,
+          ${input.status?.trim() || "BOOKED"},
+          'Calendar Quick Add',
+          ${dedupeKey},
+          '{}'::jsonb,
+          ${now}
+        )
+        ON CONFLICT (workspace_id, dedupe_key) DO NOTHING
+      `;
+      const checkRow = await sql`
+        SELECT id FROM patients
+        WHERE workspace_id = ${input.workspaceId} AND dedupe_key = ${dedupeKey}
+        LIMIT 1
+      `;
+      if (checkRow.length > 0) {
+        targetLeadIds.add(checkRow[0].id as string);
+      }
+    }
+  }
+
+  let scheduledCount = 0;
+  let skippedDuplicateCount = 0;
+  const cleanSlot = input.timeSlot?.trim() || "10:00 AM";
+  const cleanStatus = input.status?.trim() || "BOOKED";
+  const cleanNote = input.note?.trim() || null;
+
+  for (const leadId of targetLeadIds) {
+    const dup = await sql`
+      SELECT id FROM appointments
+      WHERE workspace_id = ${input.workspaceId}
+        AND patient_id = ${leadId}
+        AND appointment_date = ${input.date}
+      LIMIT 1
+    `;
+    if (dup.length > 0) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+
+    const apptId = `appt_cal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await sql`
+      INSERT INTO appointments (
+        id, workspace_id, patient_id, appointment_date, slot_time, status,
+        treatment_reason, notes, created_at
+      ) VALUES (
+        ${apptId},
+        ${input.workspaceId},
+        ${leadId},
+        ${input.date},
+        ${cleanSlot},
+        ${cleanStatus},
+        'Scheduled Lead',
+        ${cleanNote},
+        ${now}
+      )
+    `;
+    scheduledCount += 1;
+  }
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "CALENDAR_LEADS_SCHEDULED",
+    entityType: "CALENDAR",
+    entityId: input.date,
+    summary: `Scheduled ${scheduledCount} lead(s) for ${input.date}${skippedDuplicateCount > 0 ? ` (${skippedDuplicateCount} already scheduled)` : ""}`,
+  });
+
+  return { scheduledCount, skippedDuplicateCount };
+}
+
+export async function pgUnassignLeadFromDate(input: {
+  workspaceId: string;
+  appointmentId: string;
+  actor: { id: string; name: string; email: string; role: string };
+}): Promise<boolean> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const deleted = await sql`
+    DELETE FROM appointments
+    WHERE id = ${input.appointmentId} AND workspace_id = ${input.workspaceId}
+    RETURNING id, appointment_date
+  `;
+  if (deleted.length === 0) return false;
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "CALENDAR_LEAD_UNASSIGNED",
+    entityType: "CALENDAR",
+    entityId: deleted[0].id as string,
+    summary: `Unassigned scheduled lead from ${deleted[0].appointment_date as string}`,
+  });
+
+  return true;
+}
