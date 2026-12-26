@@ -320,6 +320,31 @@ export async function POST(
       );
     }
 
+    for (const btn of body.buttons ?? []) {
+      if (!btn.text?.trim()) continue;
+      if (btn.type === "PHONE_NUMBER") {
+        const digits = (btn.phone_number ?? "").replace(/\D/g, "");
+        if (digits.length < 8) {
+          return NextResponse.json(
+            {
+              error: `Call button "${btn.text.trim()}" requires a valid phone number (e.g. +919893130360).`,
+            },
+            { status: 400 }
+          );
+        }
+      } else if (btn.type === "URL") {
+        const u = (btn.url ?? "").trim();
+        if (!u.startsWith("https://")) {
+          return NextResponse.json(
+            {
+              error: `URL button "${btn.text.trim()}" requires a valid https:// URL.`,
+            },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
     const components = buildMetaComponents({
       header: body.header,
       headerSample: body.headerSample,

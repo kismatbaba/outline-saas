@@ -310,6 +310,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   );
   const [tplHeaderSample, setTplHeaderSample] = useState("");
   const tplBodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [tplFormError, setTplFormError] = useState<string | null>(null);
   const [submittingTemplate, setSubmittingTemplate] = useState(false);
   const [selectedFlowId, setSelectedFlowId] = useState<string>(
     cached?.wsFlows[0]?.id ?? ""
@@ -1015,6 +1016,25 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
 
   const handleSubmitWorkspaceTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const buttonErr = tplButtons.reduce<string | null>((acc, b) => {
+      if (acc || !b.text.trim()) return acc;
+      if (
+        b.type === "PHONE_NUMBER" &&
+        (b.phone_number ?? "").replace(/\D/g, "").length < 8
+      ) {
+        return `Call button "${b.text.trim()}" requires a valid phone number (e.g. +919893130360).`;
+      }
+      if (b.type === "URL" && !(b.url ?? "").trim().startsWith("https://")) {
+        return `URL button "${b.text.trim()}" requires a valid https:// URL.`;
+      }
+      return null;
+    }, null);
+    if (buttonErr) {
+      setTplFormError(buttonErr);
+      return;
+    }
+
+    setTplFormError(null);
     setSubmittingTemplate(true);
     try {
       const isEdit = Boolean(editingMetaTemplateId);
@@ -1037,6 +1057,10 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
         ? tplHeaderSample.trim() || "Sample"
         : undefined;
 
+      const formattedTplName = tplName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, "_");
       const res = await fetch(
         `/api/super-admin/workspaces/${encodeURIComponent(slug)}/templates`,
         {
@@ -1045,7 +1069,7 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
           body: JSON.stringify({
             action: isEdit ? undefined : "create",
             meta_template_id: editingMetaTemplateId,
-            name: tplName.trim(),
+            name: formattedTplName,
             category: tplCategory,
             language: tplLanguage.trim() || "en",
             header: tplHeader.trim() || undefined,
@@ -1065,13 +1089,16 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
       if (res.ok && data.templates) {
         setWsTemplates(data.templates);
         setTemplateModalOpen(false);
+        setTplFormError(null);
         showToast(
           isEdit
-            ? `Updated template "${tplName.trim()}" on Meta.`
-            : `Submitted "${tplName.trim()}" to Meta for approval!`
+            ? `Updated template "${formattedTplName}" on Meta.`
+            : `Submitted "${formattedTplName}" to Meta for approval!`
         );
       } else {
-        showToast(data.error ?? "Failed to submit template to Meta.");
+        const errMsg = data.error ?? "Failed to submit template to Meta.";
+        setTplFormError(errMsg);
+        showToast(errMsg);
       }
     } finally {
       setSubmittingTemplate(false);
@@ -3578,7 +3605,13 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                           disabled={Boolean(editingMetaTemplateId)}
                           placeholder="e.g. followup_check"
                           value={tplName}
-                          onChange={(e) => setTplName(e.target.value)}
+                          onChange={(e) =>
+                            setTplName(
+                              e.target.value
+                                .toLowerCase()
+                                .replace(/[^a-z0-9_]/g, "_")
+                            )
+                          }
                           className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 font-mono text-xs disabled:bg-[#F9FAFB]"
                         />
                       </div>
@@ -3816,81 +3849,164 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                             }
                             className="text-[11px] font-medium text-[#6E56CF] cursor-pointer"
                           >
-                            + Add Quick Reply
+                            + Add Button
                           </button>
                         )}
                       </div>
                       {tplButtons.map((btn, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
-                          <select
-                            value={btn.type}
-                            onChange={(e) =>
-                              setTplButtons((prev) =>
-                                prev.map((b, i) =>
-                                  i === idx
-                                    ? {
-                                        ...b,
-                                        type: e.target
-                                          .value as WorkspaceTemplateButton["type"],
-                                      }
-                                    : b
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-[#EAECF0] bg-[#F9FAFB] p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={btn.type}
+                              onChange={(e) => {
+                                const nextType = e.target
+                                  .value as WorkspaceTemplateButton["type"];
+                                setTplButtons((prev) =>
+                                  prev.map((b, i) =>
+                                    i === idx
+                                      ? {
+                                          ...b,
+                                          type: nextType,
+                                          ...(nextType === "PHONE_NUMBER"
+                                            ? { phone_number: b.phone_number ?? "" }
+                                            : {}),
+                                          ...(nextType === "URL"
+                                            ? { url: b.url ?? "" }
+                                            : {}),
+                                        }
+                                      : b
+                                  )
+                                );
+                              }}
+                              className="rounded-lg border border-[#EAECF0] bg-white px-2 py-1.5 text-xs"
+                            >
+                              <option value="QUICK_REPLY">Quick Reply</option>
+                              <option value="URL">Visit Website (URL)</option>
+                              <option value="PHONE_NUMBER">Call (Phone)</option>
+                            </select>
+                            <input
+                              type="text"
+                              value={btn.text}
+                              onChange={(e) =>
+                                setTplButtons((prev) =>
+                                  prev.map((b, i) =>
+                                    i === idx
+                                      ? { ...b, text: e.target.value }
+                                      : b
+                                  )
                                 )
-                              )
-                            }
-                            className="rounded-lg border border-[#EAECF0] bg-white px-2 py-1.5 text-xs"
-                          >
-                            <option value="QUICK_REPLY">Quick Reply</option>
-                            <option value="URL">CTA URL</option>
-                            <option value="PHONE_NUMBER">Call</option>
-                          </select>
-                          <input
-                            type="text"
-                            value={btn.text}
-                            onChange={(e) =>
-                              setTplButtons((prev) =>
-                                prev.map((b, i) =>
-                                  i === idx ? { ...b, text: e.target.value } : b
+                              }
+                              placeholder="Button label"
+                              className="flex-1 rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTplButtons((prev) =>
+                                  prev.filter((_, i) => i !== idx)
                                 )
-                              )
-                            }
-                            placeholder="Button label"
-                            className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1.5 text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setTplButtons((prev) =>
-                                prev.filter((_, i) => i !== idx)
-                              )
-                            }
-                            className="text-[#9CA3AF] hover:text-[#D96A6A] px-1 cursor-pointer"
-                          >
-                            ×
-                          </button>
+                              }
+                              className="text-[#9CA3AF] hover:text-[#D96A6A] px-1 cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          </div>
+
+                          {btn.type === "PHONE_NUMBER" && (
+                            <input
+                              type="tel"
+                              required
+                              value={btn.phone_number ?? ""}
+                              onChange={(e) =>
+                                setTplButtons((prev) =>
+                                  prev.map((b, i) =>
+                                    i === idx
+                                      ? { ...b, phone_number: e.target.value }
+                                      : b
+                                  )
+                                )
+                              }
+                              placeholder="Phone number with country code (e.g. +919893130360)"
+                              className="w-full rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          )}
+
+                          {btn.type === "URL" && (
+                            <input
+                              type="url"
+                              required
+                              value={btn.url ?? ""}
+                              onChange={(e) =>
+                                setTplButtons((prev) =>
+                                  prev.map((b, i) =>
+                                    i === idx
+                                      ? { ...b, url: e.target.value }
+                                      : b
+                                  )
+                                )
+                              }
+                              placeholder="Website URL (must start with https://)"
+                              className="w-full rounded-lg border border-[#EAECF0] bg-white px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          )}
                         </div>
                       ))}
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F2F4F7]">
-                      <button
-                        type="button"
-                        onClick={() => setTemplateModalOpen(false)}
-                        className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={submittingTemplate}
-                        className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
-                      >
-                        {submittingTemplate
-                          ? "Submitting to Meta…"
-                          : editingMetaTemplateId
-                            ? "Save & Resubmit to Meta"
-                            : "Submit to Meta for Approval"}
-                      </button>
-                    </div>
+                    {(() => {
+                      const inlineBtnErr = tplButtons.reduce<string | null>(
+                        (acc, b) => {
+                          if (acc || !b.text.trim()) return acc;
+                          if (
+                            b.type === "PHONE_NUMBER" &&
+                            (b.phone_number ?? "").replace(/\D/g, "").length < 8
+                          ) {
+                            return `Call button "${b.text.trim()}" requires a valid phone number (e.g. +919893130360).`;
+                          }
+                          if (
+                            b.type === "URL" &&
+                            !(b.url ?? "").trim().startsWith("https://")
+                          ) {
+                            return `URL button "${b.text.trim()}" requires a valid https:// URL.`;
+                          }
+                          return null;
+                        },
+                        null
+                      );
+                      const activeErr = inlineBtnErr || tplFormError;
+                      return (
+                        <>
+                          {activeErr && (
+                            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                              {activeErr}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F2F4F7]">
+                            <button
+                              type="button"
+                              onClick={() => setTemplateModalOpen(false)}
+                              className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={submittingTemplate || Boolean(inlineBtnErr)}
+                              className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                            >
+                              {submittingTemplate
+                                ? "Submitting to Meta…"
+                                : editingMetaTemplateId
+                                  ? "Save & Resubmit to Meta"
+                                  : "Submit to Meta for Approval"}
+                            </button>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
 
                   {/* Right Column: Live WhatsApp Template Preview */}
