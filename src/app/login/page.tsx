@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Inter } from "next/font/google";
 import { Eye, EyeOff } from "lucide-react";
 import { ADMIN_AUTH_KEY } from "@/lib/slots";
@@ -11,8 +11,12 @@ const inter = Inter({
   weight: ["400", "500", "600"],
 });
 
-export default function OutlineLoginPage() {
+function LoginFormInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawNext = searchParams.get("next") ?? "";
+  const safeNext =
+    rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -39,6 +43,18 @@ export default function OutlineLoginPage() {
 
       if (!res.ok || !data.user) {
         setError(data.error ?? "Invalid email or password.");
+        return;
+      }
+
+      if (safeNext) {
+        if (typeof window !== "undefined" && data.user.role !== "SUPER_ADMIN") {
+          try {
+            window.localStorage.setItem(ADMIN_AUTH_KEY, "1");
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        router.push(safeNext);
         return;
       }
 
@@ -251,5 +267,13 @@ export default function OutlineLoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function OutlineLoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-white" />}>
+      <LoginFormInner />
+    </Suspense>
   );
 }

@@ -1,16 +1,15 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  ArrowLeft,
   Bell,
   CalendarDays,
   CalendarRange,
   ExternalLink,
   LayoutDashboard,
-  Lock,
+  Loader2,
   LogOut,
   Menu,
   MessageSquare,
@@ -23,43 +22,10 @@ import {
 } from "lucide-react";
 import { ADMIN_AUTH_KEY } from "@/lib/slots";
 
-const authListeners = new Set<() => void>();
-
-function subscribeAuth(listener: () => void): () => void {
-  authListeners.add(listener);
-  if (typeof window === "undefined") return () => authListeners.delete(listener);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === ADMIN_AUTH_KEY || e.key === null) listener();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    authListeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
-  };
-}
-
-function getAuthSnapshot(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    return window.localStorage.getItem(ADMIN_AUTH_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function getAuthServerSnapshot(): boolean {
-  return false;
-}
-
-function setAdminAuth(loggedIn: boolean): void {
+function clearLocalAdminAuth(): void {
   if (typeof window === "undefined") return;
   try {
-    if (loggedIn) {
-      window.localStorage.setItem(ADMIN_AUTH_KEY, "1");
-    } else {
-      window.localStorage.removeItem(ADMIN_AUTH_KEY);
-    }
-    for (const l of authListeners) l();
+    window.localStorage.removeItem(ADMIN_AUTH_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -87,43 +53,62 @@ export default function AdminLayout({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const isAuthenticated = useSyncExternalStore(
-    subscribeAuth,
-    getAuthSnapshot,
-    getAuthServerSnapshot
-  );
-
-  const [email, setEmail] = useState("admin@clinic.com");
-  const [password, setPassword] = useState("demo1234");
-  const [authError, setAuthError] = useState("");
+  const [authState, setAuthState] = useState<
+    "checking" | "authenticated" | "unauthenticated"
+  >("checking");
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [globalSearch, setGlobalSearch] = useState("");
   const [failedCount, setFailedCount] = useState(0);
+  const [sessionEmail, setSessionEmail] = useState("");
+  const [sessionName, setSessionName] = useState("Workspace Admin");
 
-  // Sync cookie-based /login session into /admin so workspace users aren't prompted twice
+  // Verify live cookie session; redirect unauthenticated users to /login?next=...
   useEffect(() => {
-    if (isAuthenticated) return;
     let active = true;
-    fetch("/api/auth/me", { cache: "no-store" })
+    fetch(`/api/auth/me?t=${Date.now()}`, {
+      cache: "no-store",
+      credentials: "include",
+    })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { user?: { role?: string } } | null) => {
-        if (!active || !data?.user) return;
-        if (data.user.role === "ADMIN" || data.user.role === "STAFF") {
-          setAdminAuth(true);
+      .then(
+        (
+          data: {
+            user?: { role?: string; email?: string; name?: string };
+          } | null
+        ) => {
+          if (!active) return;
+          const role = String(data?.user?.role ?? "").trim().toUpperCase();
+          if (
+            data?.user &&
+            (role === "ADMIN" || role === "STAFF" || role === "SUPER_ADMIN")
+          ) {
+            if (data.user.email) setSessionEmail(data.user.email);
+            if (data.user.name) setSessionName(data.user.name);
+            setAuthState("authenticated");
+          } else {
+          clearLocalAdminAuth();
+          setAuthState("unauthenticated");
+          const nextTarget = pathname || "/admin";
+          router.replace(`/login?next=${encodeURIComponent(nextTarget)}`);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setAuthState("unauthenticated");
+        const nextTarget = pathname || "/admin";
+        router.replace(`/login?next=${encodeURIComponent(nextTarget)}`);
+      });
     return () => {
       active = false;
     };
-  }, [isAuthenticated]);
+  }, [pathname, router]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (authState !== "authenticated") return;
     let active = true;
-    fetch("/api/whatsapp/queue", { cache: "no-store" })
+    fetch("/api/whatsapp/queue", { cache: "no-store", credentials: "include" })
       .then((res) => res.json())
       .then((data: { queue?: { status?: string; delivery_status?: string }[] }) => {
         if (!active || !Array.isArray(data.queue)) return;
@@ -136,34 +121,7 @@ export default function AdminLayout({
     return () => {
       active = false;
     };
-  }, [isAuthenticated, pathname]);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      if (res.ok) {
-        setAuthError("");
-        setAdminAuth(true);
-        return;
-      }
-    } catch {
-      // Fall back to demo credential check below
-    }
-    if (
-      email.trim().toLowerCase() === "admin@clinic.com" &&
-      password === "demo1234"
-    ) {
-      setAuthError("");
-      setAdminAuth(true);
-    } else {
-      setAuthError("Use the demo credentials: admin@clinic.com / demo1234");
-    }
-  };
+  }, [authState, pathname]);
 
   const handleGlobalSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,92 +130,16 @@ export default function AdminLayout({
     router.push(`/admin/appointments?q=${encodeURIComponent(q)}`);
   };
 
-  if (!isAuthenticated) {
+  if (authState !== "authenticated") {
     return (
-      <div className="min-h-screen bg-[#F1F5F9] flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_3px_rgba(15,23,42,0.04),0_12px_32px_rgba(15,23,42,0.06)] p-7">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 rounded-xl bg-[#F3F0FF] text-[#6E56CF] font-semibold text-base flex items-center justify-center shrink-0">
-              O
-            </div>
-            <div>
-              <h1 className="text-base font-semibold text-[#0F172A]">
-                Outline
-              </h1>
-              <p className="text-xs text-[#64748B]">
-                Workspace Customer &amp; Appointment CRM
-              </p>
-            </div>
-          </div>
-
-          <div className="mb-5 rounded-xl bg-blue-50/70 border border-blue-200/70 px-3.5 py-2.5 text-xs text-[#0049C2]">
-            <p className="font-semibold mb-0.5 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              Staff Login (Demo Credentials Pre-filled)
-            </p>
-            <p className="font-mono text-[11px]">
-              admin@clinic.com / demo1234
-            </p>
-          </div>
-
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label
-                htmlFor="admin-email"
-                className="block text-xs font-semibold text-[#0F172A] mb-1.5"
-              >
-                Staff Email
-              </label>
-              <input
-                id="admin-email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#0049C2] focus:ring-2 focus:ring-blue-500/20"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="admin-password"
-                className="block text-xs font-semibold text-[#0F172A] mb-1.5"
-              >
-                Password
-              </label>
-              <input
-                id="admin-password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#0049C2] focus:ring-2 focus:ring-blue-500/20"
-              />
-            </div>
-
-            {authError && (
-              <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-                {authError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl text-sm font-semibold text-white bg-[#0049C2] hover:bg-[#003B9E] shadow-sm shadow-blue-900/15 transition-colors cursor-pointer"
-            >
-              Sign In to Admin Portal
-            </button>
-          </form>
-
-          <div className="mt-5 pt-4 border-t border-slate-100 text-center">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#0049C2] transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Public Booking Page</span>
-            </Link>
-          </div>
+      <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-4">
+        <div className="flex items-center gap-2.5 text-sm text-[#64748B]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#6E56CF]" />
+          <span>
+            {authState === "checking"
+              ? "Verifying workspace session..."
+              : "Redirecting to sign in..."}
+          </span>
         </div>
       </div>
     );
@@ -404,18 +286,24 @@ export default function AdminLayout({
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-[#18181B] truncate">
-                    Workspace Admin
+                    {sessionName}
                   </p>
                   <p className="text-[10px] text-[#6B7280] truncate">
-                    {email}
+                    {sessionEmail}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  void fetch("/api/auth/logout", { method: "POST" });
-                  setAdminAuth(false);
+                  void fetch("/api/auth/logout", {
+                    method: "POST",
+                    credentials: "include",
+                  }).finally(() => {
+                    clearLocalAdminAuth();
+                    setAuthState("unauthenticated");
+                    router.replace("/login");
+                  });
                 }}
                 title="Sign Out"
                 aria-label="Sign Out"
