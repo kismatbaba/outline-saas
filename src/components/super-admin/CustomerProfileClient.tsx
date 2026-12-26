@@ -10,11 +10,14 @@ import {
   Check,
   History,
   MessageSquare,
+  PanelLeft,
+  PanelLeftClose,
   Save,
   Trash2,
   User,
   X,
 } from "lucide-react";
+import { SuperAdminSidebar } from "@/components/super-admin/SuperAdminSidebar";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -104,6 +107,7 @@ export default function CustomerProfileClient({
   const [internalNotes, setInternalNotes] = useState("");
 
   const [saving, setSaving] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -297,13 +301,47 @@ export default function CustomerProfileClient({
 
   return (
     <div
-      className={`${inter.className} min-h-screen bg-[#F9FAFB] text-[#18181B] pb-16`}
+      className={`${inter.className} min-h-screen bg-[#F9FAFB] text-[#18181B] flex`}
     >
+      <SuperAdminSidebar
+        mode="level2"
+        collapsed={sidebarCollapsed}
+        user={{
+          name: isSuperAdmin ? "SaaS Owner" : "Workspace Admin",
+          email: isSuperAdmin ? "superadmin@saas.local" : "admin",
+        }}
+        onLogout={() => {
+          void fetch("/api/auth/logout", { method: "POST" }).then(() =>
+            router.push("/super-admin")
+          );
+        }}
+        workspaceName={workspaceName}
+        activeLevel2Tab="appointments"
+        onSelectLevel2Tab={(tab) =>
+          router.push(
+            `/super-admin/workspaces/${encodeURIComponent(slug)}?tab=${tab}`
+          )
+        }
+      />
+
+      <div className="flex-1 min-w-0 pb-16">
       {/* Top Bar */}
       <header className="h-16 bg-white border-b border-[#EAECF0] px-6 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
         <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="p-2 rounded-lg text-[#6B7280] hover:text-[#18181B] hover:bg-[#F9FAFB] border border-transparent hover:border-[#EAECF0] cursor-pointer shrink-0"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeft className="w-4 h-4" strokeWidth={1.6} />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" strokeWidth={1.6} />
+            )}
+          </button>
           <Link
-            href={`/super-admin/workspaces/${encodeURIComponent(slug)}`}
+            href={`/super-admin/workspaces/${encodeURIComponent(slug)}?tab=appointments`}
             className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] px-3 py-1.5 text-xs font-medium text-[#4B5563]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -658,6 +696,7 @@ export default function CustomerProfileClient({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

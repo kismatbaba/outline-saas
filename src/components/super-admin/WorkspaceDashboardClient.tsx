@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 import { Inter } from "next/font/google";
 import {
   Activity,
@@ -239,6 +240,17 @@ interface WorkspaceClientCacheEntry {
 const workspaceClientCache = new Map<string, WorkspaceClientCacheEntry>();
 
 export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
+  const searchParams = useSearchParams();
+  const initialTabParam = searchParams.get("tab") as Level2NavTab | null;
+  const validTabs: Level2NavTab[] = [
+    "overview",
+    "appointments",
+    "statuses",
+    "flows",
+    "templates",
+    "audit",
+    "settings",
+  ];
   const cached = workspaceClientCache.get(slug);
   const [user, setUser] = useState<SuperAdminUser | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -247,7 +259,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<Level2NavTab>("overview");
+  const [activeTab, setActiveTab] = useState<Level2NavTab>(
+    initialTabParam && validTabs.includes(initialTabParam)
+      ? initialTabParam
+      : "overview"
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [workspace, setWorkspace] = useState<WorkspaceItem | null>(
@@ -1571,10 +1587,16 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                 {workspace?.name ?? slug}
               </span>
               <ChevronRight className="w-3.5 h-3.5" />
-              <span className="capitalize text-[#6B7280]">{activeTab}</span>
+              <span className="text-[#6B7280]">
+                {activeTab === "flows"
+                  ? "WhatsApp Flows"
+                  : activeTab === "audit"
+                    ? "Audit Logs"
+                    : activeTab.charAt(0).toUpperCase() + activeTab.slice(1)}
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#EAECF0]">
               <div>
                 <div className="flex items-center gap-2.5">
                   <h1 className="text-[22px] font-semibold tracking-tight text-[#18181B]">
@@ -1600,37 +1622,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                   flows, and audit trail.
                 </p>
               </div>
-            </div>
 
-            {/* Horizontal Underline Tabs + Compact Pill Filters (No Workspace Dropdown) */}
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAECF0]">
-              <div className="flex items-center gap-6 overflow-x-auto">
-                {(
-                  [
-                    { id: "overview", label: "Overview" },
-                    { id: "appointments", label: "Appointments" },
-                    { id: "statuses", label: "Statuses" },
-                    { id: "flows", label: "WhatsApp Flows" },
-                    { id: "audit", label: "Audit Logs" },
-                    { id: "settings", label: "Settings" },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setActiveTab(t.id)}
-                    className={`pb-3 text-[13px] font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                      activeTab === t.id
-                        ? "border-[#6E56CF] text-[#6E56CF]"
-                        : "border-transparent text-[#6B7280] hover:text-[#18181B]"
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pb-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {activeTab === "audit" ? (
                   <select
                     value={actionFilter}
