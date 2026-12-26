@@ -16,6 +16,7 @@ import {
   pgGetDoctorAlertPhone,
   pgGetFlowsWithStats,
   pgGetWaSettings,
+  pgGetWorkspaceWabaConfig,
   pgInsertAuditLog,
   pgListQueueItems,
   pgMarkDeliveryStatusByWamid,
@@ -32,14 +33,34 @@ import { handleChoiceReply } from "@/lib/flow-engine";
  */
 export async function GET(request: NextRequest) {
   const mode = request.nextUrl.searchParams.get("hub.mode");
-  const token = request.nextUrl.searchParams.get("hub.verify_token");
+  const token = request.nextUrl.searchParams.get("hub.verify_token")?.trim();
   const challenge = request.nextUrl.searchParams.get("hub.challenge");
+  const workspaceSlug = request.nextUrl.searchParams.get("workspace")?.trim();
 
-  const verifyToken =
-    process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || "bhatnagar_demo_verify";
+  const validTokens = new Set<string>();
+  if (process.env.WHATSAPP_VERIFY_TOKEN?.trim()) {
+    validTokens.add(process.env.WHATSAPP_VERIFY_TOKEN.trim());
+  }
+  if (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim()) {
+    validTokens.add(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN.trim());
+  }
 
-  if (mode === "subscribe" && token === verifyToken && challenge) {
-    return new NextResponse(challenge, { status: 200 });
+  if (hasPostgres() && workspaceSlug) {
+    const cfg = await pgGetWorkspaceWabaConfig(workspaceSlug).catch(() => null);
+    if (cfg?.verify_token?.trim()) {
+      validTokens.add(cfg.verify_token.trim());
+    }
+  }
+
+  if (validTokens.size === 0) {
+    validTokens.add("waba_8x11jkot");
+  }
+
+  if (mode === "subscribe" && token && validTokens.has(token) && challenge) {
+    return new NextResponse(challenge, {
+      status: 200,
+      headers: { "Content-Type": "text/plain" },
+    });
   }
 
   return NextResponse.json(
