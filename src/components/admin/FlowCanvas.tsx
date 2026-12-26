@@ -279,12 +279,20 @@ function MiroStepCardNode({ data, selected }: NodeProps<Node<StepNodeData>>) {
             ? "bg-purple-600"
             : "bg-[#2563EB]";
 
-  const branchOptions =
-    outgoingBranches.length > 0
-      ? outgoingBranches
-      : step.branch_options && step.branch_options.length > 0
-        ? step.branch_options
-        : [];
+  const branchOptions = useMemo(() => {
+    const byKey = new Map<string, CanvasBranchOption>();
+    for (const opt of step.branch_options ?? []) {
+      if (opt.key) byKey.set(opt.key, opt);
+    }
+    for (const opt of outgoingBranches) {
+      if (opt.key && !byKey.has(opt.key)) {
+        byKey.set(opt.key, opt);
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) =>
+      a.key.localeCompare(b.key)
+    );
+  }, [step.branch_options, outgoingBranches]);
 
   return (
     <div
@@ -873,12 +881,21 @@ function FlowCanvasInner({
 
     const stepNodes: Node<StepNodeData>[] = flow.steps.map((step) => {
       const fallback = autoLayout.steps[step.id] ?? { x: 420, y: 180 };
-      const outgoingBranches = rawEdges
-        .filter((e) => e.source === step.id && Boolean(e.branch_key))
-        .map((e) => ({
-          key: e.branch_key as string,
-          label: e.branch_label || `Option ${e.branch_key}`,
-        }));
+      const branchByKey = new Map<string, CanvasBranchOption>();
+      for (const opt of step.branch_options ?? []) {
+        if (opt.key) branchByKey.set(opt.key, opt);
+      }
+      for (const e of rawEdges) {
+        if (e.source === step.id && e.branch_key && !branchByKey.has(e.branch_key)) {
+          branchByKey.set(e.branch_key, {
+            key: e.branch_key,
+            label: e.branch_label || `Option ${e.branch_key}`,
+          });
+        }
+      }
+      const outgoingBranches = Array.from(branchByKey.values()).sort((a, b) =>
+        a.key.localeCompare(b.key)
+      );
 
       return {
         id: step.id,
@@ -925,10 +942,18 @@ function FlowCanvasInner({
     return rawEdges
       .filter((e) => validIds.has(e.source) && validIds.has(e.target))
       .map((e) => {
+        const sourceStep = stepById.get(e.source);
         const targetStep = stepById.get(e.target);
         let edgeLabel: string;
         if (e.branch_key) {
-          const clean = (e.branch_label || `Option ${e.branch_key}`).trim();
+          const matchedOpt = sourceStep?.branch_options?.find(
+            (o) => o.key === e.branch_key
+          );
+          const clean = (
+            matchedOpt?.label ||
+            e.branch_label ||
+            `Option ${e.branch_key}`
+          ).trim();
           edgeLabel = /^option\s/i.test(clean)
             ? `${clean} reply`
             : `Option ${e.branch_key} · ${clean}`;
@@ -948,11 +973,16 @@ function FlowCanvasInner({
         }
 
         const isBranchEdge = Boolean(e.branch_key);
+        const resolvedSourceHandle = isBranchEdge
+          ? e.sourceHandle && e.sourceHandle !== "right"
+            ? e.sourceHandle
+            : `branch-${e.branch_key}`
+          : (e.sourceHandle ?? "right");
         return {
           id: e.id,
           source: e.source,
           target: e.target,
-          sourceHandle: e.sourceHandle ?? "right",
+          sourceHandle: resolvedSourceHandle,
           targetHandle: e.targetHandle ?? "left",
           type: "bezier",
           label: edgeLabel,

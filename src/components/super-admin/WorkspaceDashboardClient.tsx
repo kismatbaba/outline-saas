@@ -3260,7 +3260,8 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                         <input
                                           type="text"
                                           value={opt.label}
-                                          onChange={(e) =>
+                                          onChange={(e) => {
+                                            const nextLabel = e.target.value;
                                             mutateActiveFlow((f) => ({
                                               ...f,
                                               steps: f.steps.map((s) =>
@@ -3273,16 +3274,27 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                                         o.key === opt.key
                                                           ? {
                                                               ...o,
-                                                              label:
-                                                                e.target.value,
+                                                              label: nextLabel,
                                                             }
                                                           : o
                                                       ),
                                                     }
                                                   : s
                                               ),
-                                            }))
-                                          }
+                                              flow_edges: (
+                                                f.flow_edges ?? []
+                                              ).map((edge) =>
+                                                edge.source ===
+                                                  inspectedStep.id &&
+                                                edge.branch_key === opt.key
+                                                  ? {
+                                                      ...edge,
+                                                      branch_label: nextLabel,
+                                                    }
+                                                  : edge
+                                              ),
+                                            }));
+                                          }}
                                           className="flex-1 rounded-lg border border-[#EAECF0] px-2.5 py-1 text-xs"
                                         />
                                         <button
