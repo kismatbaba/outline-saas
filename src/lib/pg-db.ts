@@ -107,13 +107,18 @@ export async function ensurePgSchema(): Promise<void> {
           EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'drip_flows' AND column_name = 'published_graph_json'
-          ) AS has_flow_versioning
+          ) AS has_flow_versioning,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'workspaces' AND column_name = 'allow_admin_bulk_upload'
+          ) AS has_bulk_upload_flag
       `;
       if (
         schemaCheck?.hidden_tbl &&
         schemaCheck?.templates_tbl &&
         schemaCheck?.flows_idx &&
-        schemaCheck?.has_flow_versioning
+        schemaCheck?.has_flow_versioning &&
+        schemaCheck?.has_bulk_upload_flag
       ) {
         return;
       }
@@ -174,10 +179,12 @@ export async function ensurePgSchema(): Promise<void> {
           phone_number_id TEXT,
           alert_phone TEXT,
           is_active BOOLEAN NOT NULL DEFAULT true,
+          allow_admin_bulk_upload BOOLEAN NOT NULL DEFAULT false,
           created_at TEXT NOT NULL
         )
       `;
       await sql`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true`;
+      await sql`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS allow_admin_bulk_upload BOOLEAN NOT NULL DEFAULT false`;
 
       await sql`
         CREATE TABLE IF NOT EXISTS users (
@@ -2417,7 +2424,7 @@ export async function pgGetSuperAdminOverview() {
   await ensurePgSchema();
   const sql = getSql();
   const [wsRows, apptRows, msgRows, stRows, wsApptRows, wsMsgRows] = await Promise.all([
-    sql`SELECT id, name, slug, industry, is_active, created_at FROM workspaces ORDER BY created_at ASC`,
+    sql`SELECT id, name, slug, industry, is_active, allow_admin_bulk_upload, created_at FROM workspaces ORDER BY created_at ASC`,
     sql`SELECT COUNT(*)::int AS cnt FROM appointments`,
     sql`SELECT COUNT(*)::int AS cnt FROM whatsapp_queue WHERE status = 'sent'`,
     sql`SELECT COUNT(*)::int AS cnt FROM appointment_statuses`,
@@ -2481,6 +2488,7 @@ export async function pgGetSuperAdminOverview() {
         slug: w.slug as string,
         industry: w.industry as string,
         is_active: Boolean(w.is_active),
+        allow_admin_bulk_upload: Boolean(w.allow_admin_bulk_upload),
         appointmentsCount,
         purchasedCount,
         conversionRate,
@@ -2935,11 +2943,12 @@ export async function pgGetWorkspaceBySlug(slug: string): Promise<{
   name: string;
   slug: string;
   alert_phone: string | null;
+  allow_admin_bulk_upload: boolean;
 } | null> {
   await ensurePgSchema();
   const sql = getSql();
   const rows = await sql`
-    SELECT id, name, slug, alert_phone
+    SELECT id, name, slug, alert_phone, allow_admin_bulk_upload
     FROM workspaces
     WHERE slug = ${slug}
     LIMIT 1
@@ -2951,7 +2960,164 @@ export async function pgGetWorkspaceBySlug(slug: string): Promise<{
     name: r.name as string,
     slug: r.slug as string,
     alert_phone: (r.alert_phone as string | null) ?? null,
+    allow_admin_bulk_upload: Boolean(r.allow_admin_bulk_upload),
   };
+}
+
+export async function pgGetWorkspaceById(id: string): Promise<{
+  id: string;
+  name: string;
+  slug: string;
+  allow_admin_bulk_upload: boolean;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, name, slug, allow_admin_bulk_upload
+    FROM workspaces
+    WHERE id = ${id}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    slug: r.slug as string,
+    allow_admin_bulk_upload: Boolean(r.allow_admin_bulk_upload),
+  };
+}
+
+export async function pgUpdateWorkspaceBulkUploadPermission(input: {
+  slug: string;
+  allowAdminBulkUpload: boolean;
+  actor?: { id: string; name: string; role: string } | null;
+}): Promise<{
+  id: string;
+  name: string;
+  slug: string;
+  allow_admin_bulk_upload: boolean;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    UPDATE workspaces
+    SET allow_admin_bulk_upload = ${input.allowAdminBulkUpload}
+    WHERE slug = ${input.slug}
+    RETURNING id, name, slug, allow_admin_bulk_upload
+  `;
+  if (rows.length === 0) return null;
+  const r = rows[0];
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor?.id ?? null,
+    actorName: input.actor?.name ?? "Super Admin",
+    actorRole: input.actor?.role ?? "SUPER_ADMIN",
+    workspaceId: r.id as string,
+    action: "WORKSPACE_PERMISSIONS_UPDATED",
+    entityType: "WORKSPACE",
+    entityId: r.id as string,
+    summary: `${input.allowAdminBulkUpload ? "Enabled" : "Disabled"} Bulk Data Upload for Workspace Admin on ${r.name as string}`,
+    metadata: {
+      allow_admin_bulk_upload: input.allowAdminBulkUpload,
+    },
+  });
+
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    slug: r.slug as string,
+    allow_admin_bulk_upload: Boolean(r.allow_admin_bulk_upload),
+  };
+}
+
+export interface BulkUploadLeadRow {
+  name: string;
+  phone: string;
+  email?: string;
+  service?: string;
+  appointment_date?: string;
+  slot_time?: string;
+  status?: string;
+  notes?: string;
+}
+
+export async function pgBulkUploadWorkspaceLeads(
+  workspaceId: string,
+  rows: BulkUploadLeadRow[]
+): Promise<{
+  importedPatients: number;
+  importedAppointments: number;
+  skippedRows: number;
+  errors: string[];
+}> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const now = new Date().toISOString();
+  const todayStr = now.slice(0, 10);
+
+  let importedPatients = 0;
+  let importedAppointments = 0;
+  let skippedRows = 0;
+  const errors: string[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const cleanName = row.name?.trim() ?? "";
+    const cleanPhone = normalizeWhatsAppPhone(row.phone ?? "");
+    if (!cleanName || cleanPhone.length < 8) {
+      skippedRows += 1;
+      errors.push(`Row ${i + 1}: Missing valid name or phone.`);
+      continue;
+    }
+
+    const cleanEmail = row.email?.trim() || `${cleanPhone}@import.local`;
+    const patient = await pgUpsertPatient(
+      {
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+      },
+      workspaceId
+    );
+    importedPatients += 1;
+
+    const hasApptData = Boolean(
+      row.appointment_date?.trim() ||
+        row.slot_time?.trim() ||
+        row.service?.trim() ||
+        row.status?.trim()
+    );
+    if (hasApptData) {
+      const apptId = `apt_bulk_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+      const apptDate = row.appointment_date?.trim() || todayStr;
+      const slotTime = row.slot_time?.trim() || "Bulk Import";
+      const status = (row.status?.trim() || "BOOKED").toUpperCase();
+      const service = row.service?.trim() || null;
+      const notes = row.notes?.trim() || null;
+
+      await sql`
+        INSERT INTO appointments (
+          id, workspace_id, patient_id, appointment_date, slot_time, status,
+          treatment_reason, service_name, notes, created_at
+        ) VALUES (
+          ${apptId},
+          ${workspaceId},
+          ${patient.id},
+          ${apptDate},
+          ${slotTime},
+          ${status},
+          ${service},
+          ${service},
+          ${notes},
+          ${now}
+        )
+      `;
+      importedAppointments += 1;
+    }
+  }
+
+  return { importedPatients, importedAppointments, skippedRows, errors };
 }
 
 export async function pgGetWorkspaceWabaConfig(slug: string): Promise<{

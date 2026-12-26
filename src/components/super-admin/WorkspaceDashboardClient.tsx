@@ -22,6 +22,7 @@ import {
   Search,
   ShieldCheck,
   Stethoscope,
+  Upload,
   User,
   Wifi,
   X,
@@ -93,6 +94,7 @@ interface WorkspaceItem {
   slug: string;
   industry: string;
   is_active: boolean;
+  allow_admin_bulk_upload?: boolean;
   appointmentsCount?: number;
   purchasedCount?: number;
   conversionRate?: number;
@@ -318,6 +320,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [verifyToken, setVerifyToken] = useState("");
   const [displayPhone, setDisplayPhone] = useState("");
   const [savingWaba, setSavingWaba] = useState(false);
+  const [savingBulkPerm, setSavingBulkPerm] = useState(false);
+  const [bulkUploadModalOpen, setBulkUploadModalOpen] = useState(false);
+  const [bulkCsvText, setBulkCsvText] = useState("");
+  const [bulkFile, setBulkFile] = useState<File | null>(null);
+  const [uploadingBulk, setUploadingBulk] = useState(false);
   const [testingWaba, setTestingWaba] = useState(false);
   const [wabaTestResult, setWabaTestResult] = useState<{
     ok: boolean;
@@ -823,6 +830,98 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
     },
     [persistFlow, selectedFlowId]
   );
+
+  const handleToggleAdminBulkUpload = async (nextVal: boolean) => {
+    setSavingBulkPerm(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/workspaces/${encodeURIComponent(slug)}/settings`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ allow_admin_bulk_upload: nextVal }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        workspace?: { allow_admin_bulk_upload?: boolean };
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                allow_admin_bulk_upload: Boolean(
+                  data.workspace?.allow_admin_bulk_upload ?? nextVal
+                ),
+              }
+            : prev
+        );
+        showToast(
+          nextVal
+            ? "Enabled Bulk Data Upload for Workspace Admin."
+            : "Restricted Bulk Data Upload to Super Admin only."
+        );
+      } else {
+        showToast(data.error ?? "Failed to update workspace permission.");
+      }
+    } finally {
+      setSavingBulkPerm(false);
+    }
+  };
+
+  const handleSubmitBulkUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkFile && !bulkCsvText.trim()) {
+      showToast("Please select a CSV file or paste CSV rows.");
+      return;
+    }
+    setUploadingBulk(true);
+    try {
+      let res: Response;
+      if (bulkFile) {
+        const formData = new FormData();
+        formData.append("file", bulkFile);
+        res = await fetch(
+          `/api/workspaces/${encodeURIComponent(slug)}/bulk-upload`,
+          {
+            method: "POST",
+            body: formData,
+          }
+        );
+      } else {
+        res = await fetch(
+          `/api/workspaces/${encodeURIComponent(slug)}/bulk-upload`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ csvText: bulkCsvText }),
+          }
+        );
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        importedPatients?: number;
+        importedAppointments?: number;
+        skippedRows?: number;
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setBulkUploadModalOpen(false);
+        setBulkCsvText("");
+        setBulkFile(null);
+        showToast(
+          `Bulk upload complete: ${data.importedPatients ?? 0} lead(s), ${data.importedAppointments ?? 0} appointment(s) imported.`
+        );
+        await fetchAllData();
+      } else {
+        showToast(data.error ?? `Bulk upload failed (HTTP ${res.status}).`);
+      }
+    } finally {
+      setUploadingBulk(false);
+    }
+  };
 
   const handleSyncWorkspaceTemplates = async () => {
     setSyncingWorkspaceTemplates(true);
@@ -1404,14 +1503,27 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setNewStatusModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium px-4 py-2 transition-colors cursor-pointer shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" strokeWidth={2} />
-            Add Status
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(user?.role === "SUPER_ADMIN" ||
+              (user?.role === "ADMIN" && workspace?.allow_admin_bulk_upload)) && (
+              <button
+                type="button"
+                onClick={() => setBulkUploadModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECF0] bg-white hover:bg-[#F9FAFB] text-[#18181B] text-xs font-medium px-3.5 py-2 transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#6E56CF]" strokeWidth={2} />
+                Bulk Upload
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setNewStatusModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#6E56CF] hover:bg-[#5E46BE] text-white text-xs font-medium px-4 py-2 transition-colors cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+              Add Status
+            </button>
+          </div>
         </header>
 
         {toastMsg && (
@@ -3971,6 +4083,40 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                 </div>
               </section>
 
+              {/* SUPER_ADMIN-only Workspace Permissions */}
+              {user?.role === "SUPER_ADMIN" && (
+                <section className="bg-white rounded-2xl border border-[#EAECF0] p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-[15px] font-medium text-[#18181B]">
+                        Workspace Admin Permissions
+                      </h2>
+                      <p className="text-xs text-[#6B7280] mt-0.5">
+                        Control whether client Admins in{" "}
+                        <span className="font-medium text-[#18181B]">
+                          {workspace.name}
+                        </span>{" "}
+                        can access Bulk Data Upload.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-3 rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-4 py-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={savingBulkPerm}
+                      checked={Boolean(workspace.allow_admin_bulk_upload)}
+                      onChange={(e) =>
+                        void handleToggleAdminBulkUpload(e.target.checked)
+                      }
+                      className="h-4 w-4 rounded border-[#D0D5DD] accent-[#6E56CF] cursor-pointer"
+                    />
+                    <span className="text-xs font-medium text-[#18181B]">
+                      Allow Workspace Admin to use Bulk Data Upload
+                    </span>
+                  </label>
+                </section>
+              )}
+
               {/* SUPER_ADMIN-only Meta WABA Configuration */}
               <section className="bg-white rounded-2xl border border-[#EAECF0] p-6 space-y-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -4431,6 +4577,78 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                   className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
                 >
                   {creatingStatus ? "Creating…" : "Create Status"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Data Upload Modal */}
+      {bulkUploadModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181B]/25 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-[#EAECF0] shadow-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#F2F4F7] flex items-center justify-between">
+              <h3 className="text-[15px] font-medium text-[#18181B]">
+                Bulk Data Upload · {workspace?.name ?? slug}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBulkUploadModalOpen(false)}
+                className="p-1 text-[#9CA3AF] hover:text-[#18181B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={handleSubmitBulkUpload}
+              className="p-5 space-y-4 text-xs"
+            >
+              <div>
+                <label className="block font-medium text-[#6B7280] mb-1.5">
+                  Upload CSV File
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(e) => setBulkFile(e.target.files?.[0] ?? null)}
+                  className="w-full rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-3 py-2 text-xs"
+                />
+                <p className="text-[11px] text-[#9CA3AF] mt-1">
+                  Supported columns:{" "}
+                  <code className="font-mono">
+                    name, phone, email, service, appointment_date, slot_time, status
+                  </code>
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#6B7280] mb-1.5">
+                  Or Paste CSV Rows
+                </label>
+                <textarea
+                  rows={5}
+                  placeholder={`name,phone,email,service,appointment_date,slot_time,status\nRahul Sharma,919876543210,rahul@example.com,Consultation,2027-01-10,11:00 AM,BOOKED`}
+                  value={bulkCsvText}
+                  onChange={(e) => setBulkCsvText(e.target.value)}
+                  className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 font-mono text-[11px]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkUploadModalOpen(false)}
+                  className="px-4 py-2 rounded-full text-xs font-medium text-[#6B7280] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploadingBulk}
+                  className="px-4 py-2 rounded-full text-xs font-medium text-white bg-[#6E56CF] hover:bg-[#5E46BE] cursor-pointer disabled:opacity-60"
+                >
+                  {uploadingBulk ? "Uploading…" : "Import Leads"}
                 </button>
               </div>
             </form>

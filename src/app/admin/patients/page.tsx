@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Calendar, Loader2, Mail, Phone, Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Calendar, Loader2, Mail, Phone, Search, Upload, X } from "lucide-react";
 import { formatShortDate } from "@/lib/slots";
 import { StatusBadge } from "@/components/admin/StatusBadge";
 import type { AppointmentStatus } from "@/lib/slots";
@@ -50,23 +50,85 @@ export default function AdminPatientsPage() {
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(
     null
   );
+  const [allowBulkUpload, setAllowBulkUpload] = useState(false);
+  const [workspaceSlug, setWorkspaceSlug] = useState("demo-clinic");
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkFile, setBulkFile] = useState<File | null>(null);
+  const [bulkCsvText, setBulkCsvText] = useState("");
+  const [uploadingBulk, setUploadingBulk] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const loadPatients = useCallback(() => {
+    setLoading(true);
     fetch("/api/patients", { cache: "no-store" })
       .then((res) => res.json())
       .then((data: { patients?: PatientSummary[] }) => {
-        if (active && Array.isArray(data.patients)) {
+        if (Array.isArray(data.patients)) {
           setPatients(data.patients);
         }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        setLoading(false);
       });
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    loadPatients();
+    fetch("/api/admin/workspace-permissions", { cache: "no-store" })
+      .then((res) => res.json())
+      .then(
+        (data: { workspaceSlug?: string; allowBulkUpload?: boolean }) => {
+          if (data.workspaceSlug) setWorkspaceSlug(data.workspaceSlug);
+          setAllowBulkUpload(Boolean(data.allowBulkUpload));
+        }
+      )
+      .catch(() => {});
+  }, [loadPatients]);
+
+  const handleBulkUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkFile && !bulkCsvText.trim()) return;
+    setUploadingBulk(true);
+    setBulkMessage(null);
+    try {
+      const res = bulkFile
+        ? await (() => {
+            const fd = new FormData();
+            fd.append("file", bulkFile);
+            return fetch(
+              `/api/workspaces/${encodeURIComponent(workspaceSlug)}/bulk-upload`,
+              { method: "POST", body: fd }
+            );
+          })()
+        : await fetch(
+            `/api/workspaces/${encodeURIComponent(workspaceSlug)}/bulk-upload`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ csvText: bulkCsvText }),
+            }
+          );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        importedPatients?: number;
+        importedAppointments?: number;
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setBulkModalOpen(false);
+        setBulkFile(null);
+        setBulkCsvText("");
+        setBulkMessage(
+          `Imported ${data.importedPatients ?? 0} lead(s) and ${data.importedAppointments ?? 0} appointment(s).`
+        );
+        loadPatients();
+      } else {
+        setBulkMessage(data.error ?? "Bulk upload failed.");
+      }
+    } finally {
+      setUploadingBulk(false);
+    }
+  };
 
   const filteredPatients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -108,7 +170,30 @@ export default function AdminPatientsPage() {
             className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2 text-sm focus:outline-none focus:border-[#0049C2] focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
+        {allowBulkUpload && (
+          <button
+            type="button"
+            onClick={() => setBulkModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0049C2] hover:bg-[#003B9E] text-white text-xs font-semibold px-4 py-2 cursor-pointer shrink-0"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Bulk Upload
+          </button>
+        )}
       </div>
+
+      {bulkMessage && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-[#0F172A] flex items-center justify-between">
+          <span>{bulkMessage}</span>
+          <button
+            type="button"
+            onClick={() => setBulkMessage(null)}
+            className="text-slate-400 hover:text-slate-600 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Patients Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_3px_rgba(15,23,42,0.03)] overflow-hidden">
@@ -294,6 +379,66 @@ export default function AdminPatientsPage() {
               </div>
             </div>
           </aside>
+        </div>
+      )}
+
+      {bulkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Bulk Data Upload (CSV)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleBulkUpload} className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1.5">
+                  Upload CSV File
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(e) => setBulkFile(e.target.files?.[0] ?? null)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1.5">
+                  Or Paste CSV Rows
+                </label>
+                <textarea
+                  rows={5}
+                  placeholder={`name,phone,email,service,appointment_date,slot_time,status\nRahul Sharma,919876543210,rahul@example.com,Consultation,2027-01-10,11:00 AM,BOOKED`}
+                  value={bulkCsvText}
+                  onChange={(e) => setBulkCsvText(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-[11px]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploadingBulk}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-[#0049C2] hover:bg-[#003B9E] cursor-pointer disabled:opacity-60"
+                >
+                  {uploadingBulk ? "Uploading…" : "Import Leads"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
