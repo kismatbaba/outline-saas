@@ -54,7 +54,6 @@ export default function AdminPatientsPage() {
   const [workspaceSlug, setWorkspaceSlug] = useState("demo-clinic");
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [bulkFile, setBulkFile] = useState<File | null>(null);
-  const [bulkCsvText, setBulkCsvText] = useState("");
   const [uploadingBulk, setUploadingBulk] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
 
@@ -87,39 +86,29 @@ export default function AdminPatientsPage() {
 
   const handleBulkUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bulkFile && !bulkCsvText.trim()) return;
+    if (!bulkFile) return;
     setUploadingBulk(true);
     setBulkMessage(null);
     try {
-      const res = bulkFile
-        ? await (() => {
-            const fd = new FormData();
-            fd.append("file", bulkFile);
-            return fetch(
-              `/api/workspaces/${encodeURIComponent(workspaceSlug)}/bulk-upload`,
-              { method: "POST", body: fd }
-            );
-          })()
-        : await fetch(
-            `/api/workspaces/${encodeURIComponent(workspaceSlug)}/bulk-upload`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ csvText: bulkCsvText }),
-            }
-          );
+      const fd = new FormData();
+      fd.append("file", bulkFile);
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(workspaceSlug)}/bulk-upload`,
+        { method: "POST", body: fd }
+      );
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         importedPatients?: number;
-        importedAppointments?: number;
+        skippedRows?: number;
         error?: string;
       };
       if (res.ok && data.ok) {
         setBulkModalOpen(false);
         setBulkFile(null);
-        setBulkCsvText("");
         setBulkMessage(
-          `Imported ${data.importedPatients ?? 0} lead(s) and ${data.importedAppointments ?? 0} appointment(s).`
+          `Imported ${data.importedPatients ?? 0} lead(s)${
+            data.skippedRows ? `, ${data.skippedRows} skipped` : ""
+          }.`
         );
         loadPatients();
       } else {
@@ -387,7 +376,7 @@ export default function AdminPatientsPage() {
           <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[#0F172A]">
-                Bulk Data Upload (CSV)
+                Bulk Data Upload (.csv / .xlsx)
               </h3>
               <button
                 type="button"
@@ -400,26 +389,21 @@ export default function AdminPatientsPage() {
             <form onSubmit={handleBulkUpload} className="p-5 space-y-4 text-xs">
               <div>
                 <label className="block font-medium text-slate-600 mb-1.5">
-                  Upload CSV File
+                  Upload CSV or Excel (.xlsx) File
                 </label>
                 <input
                   type="file"
-                  accept=".csv,text/csv"
+                  required
+                  accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   onChange={(e) => setBulkFile(e.target.files?.[0] ?? null)}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                 />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-600 mb-1.5">
-                  Or Paste CSV Rows
-                </label>
-                <textarea
-                  rows={5}
-                  placeholder={`name,phone,email,service,appointment_date,slot_time,status\nRahul Sharma,919876543210,rahul@example.com,Consultation,2027-01-10,11:00 AM,BOOKED`}
-                  value={bulkCsvText}
-                  onChange={(e) => setBulkCsvText(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-[11px]"
-                />
+                <p className="text-[11px] text-slate-500 mt-2">
+                  Required 3 columns only:{" "}
+                  <code className="font-mono text-slate-800">
+                    Name, WhatsApp Number, Email ID
+                  </code>
+                </p>
               </div>
               <div className="flex items-center justify-end gap-2">
                 <button

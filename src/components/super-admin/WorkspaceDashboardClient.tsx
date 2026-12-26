@@ -322,7 +322,6 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [savingWaba, setSavingWaba] = useState(false);
   const [savingBulkPerm, setSavingBulkPerm] = useState(false);
   const [bulkUploadModalOpen, setBulkUploadModalOpen] = useState(false);
-  const [bulkCsvText, setBulkCsvText] = useState("");
   const [bulkFile, setBulkFile] = useState<File | null>(null);
   const [uploadingBulk, setUploadingBulk] = useState(false);
   const [testingWaba, setTestingWaba] = useState(false);
@@ -873,46 +872,34 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
 
   const handleSubmitBulkUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bulkFile && !bulkCsvText.trim()) {
-      showToast("Please select a CSV file or paste CSV rows.");
+    if (!bulkFile) {
+      showToast("Please select a .csv or .xlsx file.");
       return;
     }
     setUploadingBulk(true);
     try {
-      let res: Response;
-      if (bulkFile) {
-        const formData = new FormData();
-        formData.append("file", bulkFile);
-        res = await fetch(
-          `/api/workspaces/${encodeURIComponent(slug)}/bulk-upload`,
-          {
-            method: "POST",
-            body: formData,
-          }
-        );
-      } else {
-        res = await fetch(
-          `/api/workspaces/${encodeURIComponent(slug)}/bulk-upload`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ csvText: bulkCsvText }),
-          }
-        );
-      }
+      const formData = new FormData();
+      formData.append("file", bulkFile);
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(slug)}/bulk-upload`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         importedPatients?: number;
-        importedAppointments?: number;
         skippedRows?: number;
         error?: string;
       };
       if (res.ok && data.ok) {
         setBulkUploadModalOpen(false);
-        setBulkCsvText("");
         setBulkFile(null);
         showToast(
-          `Bulk upload complete: ${data.importedPatients ?? 0} lead(s), ${data.importedAppointments ?? 0} appointment(s) imported.`
+          `Bulk upload complete: ${data.importedPatients ?? 0} lead(s) imported${
+            data.skippedRows ? `, ${data.skippedRows} skipped` : ""
+          }.`
         );
         await fetchAllData();
       } else {
@@ -4606,33 +4593,21 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
             >
               <div>
                 <label className="block font-medium text-[#6B7280] mb-1.5">
-                  Upload CSV File
+                  Upload CSV or Excel (.xlsx) File
                 </label>
                 <input
                   type="file"
-                  accept=".csv,text/csv"
+                  required
+                  accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   onChange={(e) => setBulkFile(e.target.files?.[0] ?? null)}
                   className="w-full rounded-xl border border-[#EAECF0] bg-[#F9FAFB] px-3 py-2 text-xs"
                 />
-                <p className="text-[11px] text-[#9CA3AF] mt-1">
-                  Supported columns:{" "}
-                  <code className="font-mono">
-                    name, phone, email, service, appointment_date, slot_time, status
+                <p className="text-[11px] text-[#9CA3AF] mt-2">
+                  Required 3 columns only:{" "}
+                  <code className="font-mono text-[#18181B]">
+                    Name, WhatsApp Number, Email ID
                   </code>
                 </p>
-              </div>
-
-              <div>
-                <label className="block font-medium text-[#6B7280] mb-1.5">
-                  Or Paste CSV Rows
-                </label>
-                <textarea
-                  rows={5}
-                  placeholder={`name,phone,email,service,appointment_date,slot_time,status\nRahul Sharma,919876543210,rahul@example.com,Consultation,2027-01-10,11:00 AM,BOOKED`}
-                  value={bulkCsvText}
-                  onChange={(e) => setBulkCsvText(e.target.value)}
-                  className="w-full rounded-xl border border-[#EAECF0] px-3 py-2 font-mono text-[11px]"
-                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">

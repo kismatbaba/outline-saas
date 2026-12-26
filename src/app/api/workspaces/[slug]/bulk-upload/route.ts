@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import * as XLSX from "xlsx";
 import { getSessionUser } from "@/lib/saas-auth";
 import {
   hasPostgres,
@@ -8,89 +9,68 @@ import {
   type BulkUploadLeadRow,
 } from "@/lib/pg-db";
 
-function parseCsvLine(line: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      result.push(current.trim());
-      current = "";
-    } else {
-      current += ch;
-    }
+function normalizeHeader(raw: string): "name" | "phone" | "email" | "unknown" {
+  const h = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (h === "name") return "name";
+  if (h === "whatsapp_number" || h === "whatsapp" || h === "phone") {
+    return "phone";
   }
-  result.push(current.trim());
-  return result;
+  if (h === "email_id" || h === "email") return "email";
+  return "unknown";
 }
 
-function parseCsvText(csvText: string): BulkUploadLeadRow[] {
-  const lines = csvText
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length < 2) return [];
-
-  const headers = parseCsvLine(lines[0]).map((h) =>
-    h.toLowerCase().replace(/[^a-z0-9_]/g, "_")
+function parseRowsFromMatrix(matrix: unknown[][]): {
+  rows: BulkUploadLeadRow[];
+  error?: string;
+} {
+  const nonEmpty = matrix.filter((r) =>
+    r.some((cell) => String(cell ?? "").trim() !== "")
   );
+  if (nonEmpty.length < 2) {
+    return {
+      rows: [],
+      error:
+        "File must contain a header row (Name, WhatsApp Number, Email ID) and at least 1 data row.",
+    };
+  }
+
+  const rawHeaders = nonEmpty[0].map((c) => String(c ?? "").trim());
+  const nonEmptyHeaders = rawHeaders.filter(Boolean);
+  const mapped = nonEmptyHeaders.map(normalizeHeader);
+
+  if (
+    nonEmptyHeaders.length !== 3 ||
+    mapped.includes("unknown") ||
+    !mapped.includes("name") ||
+    !mapped.includes("phone") ||
+    !mapped.includes("email")
+  ) {
+    return {
+      rows: [],
+      error:
+        "Invalid columns. File must contain only 3 columns: Name, WhatsApp Number, and Email ID.",
+    };
+  }
+
+  const idxName = rawHeaders.findIndex((h) => normalizeHeader(h) === "name");
+  const idxPhone = rawHeaders.findIndex((h) => normalizeHeader(h) === "phone");
+  const idxEmail = rawHeaders.findIndex((h) => normalizeHeader(h) === "email");
+
   const rows: BulkUploadLeadRow[] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i]);
-    const record: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      record[h] = cols[idx] ?? "";
-    });
-
-    const name =
-      record.name ||
-      record.full_name ||
-      record.lead_name ||
-      record.patient_name ||
-      "";
-    const phone =
-      record.phone ||
-      record.mobile ||
-      record.whatsapp ||
-      record.phone_number ||
-      "";
-    const email = record.email || record.email_address || "";
-    const service =
-      record.service ||
-      record.service_name ||
-      record.treatment_reason ||
-      record.treatment ||
-      "";
-    const appointment_date =
-      record.appointment_date || record.date || record.visit_date || "";
-    const slot_time = record.slot_time || record.slot || record.time || "";
-    const status = record.status || "";
-    const notes = record.notes || record.note || "";
-
+  for (let i = 1; i < nonEmpty.length; i++) {
+    const r = nonEmpty[i];
     rows.push({
-      name,
-      phone,
-      email,
-      service,
-      appointment_date,
-      slot_time,
-      status,
-      notes,
+      name: String(r[idxName] ?? "").trim(),
+      phone: String(r[idxPhone] ?? "").trim(),
+      email: String(r[idxEmail] ?? "").trim(),
     });
   }
 
-  return rows;
+  return { rows };
 }
 
 export async function POST(
@@ -143,42 +123,53 @@ export async function POST(
       );
     }
 
-    let parsedRows: BulkUploadLeadRow[] = [];
     const contentType = request.headers.get("content-type") ?? "";
-    if (contentType.includes("multipart/form-data")) {
-      const formData = await request.formData();
-      const file = formData.get("file");
-      if (!(file instanceof File)) {
-        return NextResponse.json(
-          { error: "CSV file is required." },
-          { status: 400 }
-        );
-      }
-      const csvText = await file.text();
-      parsedRows = parseCsvText(csvText);
-    } else {
-      const body = (await request.json().catch(() => ({}))) as {
-        rows?: BulkUploadLeadRow[];
-        csvText?: string;
-      };
-      if (Array.isArray(body.rows)) {
-        parsedRows = body.rows;
-      } else if (typeof body.csvText === "string") {
-        parsedRows = parseCsvText(body.csvText);
-      }
-    }
-
-    if (parsedRows.length === 0) {
+    if (!contentType.includes("multipart/form-data")) {
       return NextResponse.json(
-        {
-          error:
-            "No valid data rows found. Ensure your CSV has a header row (name, phone, ...) and at least 1 data row.",
-        },
+        { error: "Please upload a .csv or .xlsx file." },
         { status: 400 }
       );
     }
 
-    const result = await pgBulkUploadWorkspaceLeads(workspace.id, parsedRows);
+    const formData = await request.formData();
+    const file = formData.get("file");
+    if (!(file instanceof File)) {
+      return NextResponse.json(
+        { error: "A .csv or .xlsx file is required." },
+        { status: 400 }
+      );
+    }
+
+    const fileName = file.name.toLowerCase();
+    if (!fileName.endsWith(".csv") && !fileName.endsWith(".xlsx")) {
+      return NextResponse.json(
+        { error: "Only .csv and .xlsx files are allowed." },
+        { status: 400 }
+      );
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: "array" });
+    const firstSheetName = workbook.SheetNames[0];
+    if (!firstSheetName) {
+      return NextResponse.json(
+        { error: "The uploaded file has no sheets." },
+        { status: 400 }
+      );
+    }
+
+    const sheet = workbook.Sheets[firstSheetName];
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: "",
+    });
+
+    const parsed = parseRowsFromMatrix(matrix);
+    if (parsed.error) {
+      return NextResponse.json({ error: parsed.error }, { status: 400 });
+    }
+
+    const result = await pgBulkUploadWorkspaceLeads(workspace.id, parsed.rows);
 
     await pgInsertAuditLog({
       actorUserId: user.id,
@@ -188,8 +179,8 @@ export async function POST(
       action: "BULK_DATA_UPLOADED",
       entityType: "WORKSPACE",
       entityId: workspace.id,
-      summary: `Bulk uploaded ${result.importedPatients} lead(s) and ${result.importedAppointments} appointment(s) to ${workspace.name}`,
-      metadata: result,
+      summary: `Bulk uploaded ${result.importedPatients} lead(s) from ${file.name} to ${workspace.name}`,
+      metadata: { fileName: file.name, ...result },
     });
 
     return NextResponse.json({ ok: true, ...result }, { status: 201 });

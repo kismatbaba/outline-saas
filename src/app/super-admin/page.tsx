@@ -39,6 +39,7 @@ interface WorkspaceSummary {
   slug: string;
   industry: string;
   is_active: boolean;
+  allow_admin_bulk_upload?: boolean;
   appointmentsCount: number;
   purchasedCount: number;
   conversionRate: number;
@@ -280,6 +281,41 @@ export default function SuperAdminOverviewPage() {
       setTimeout(() => setToastMsg(null), 4000);
     } finally {
       setProvisioning(false);
+    }
+  };
+
+  const handleToggleBulkUploadPerm = async (
+    wsSlug: string,
+    nextVal: boolean
+  ) => {
+    const res = await fetch(
+      `/api/super-admin/workspaces/${encodeURIComponent(wsSlug)}/settings`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allow_admin_bulk_upload: nextVal }),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    if (res.ok && data.ok) {
+      setOverview((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((w) =>
+          w.slug === wsSlug ? { ...w, allow_admin_bulk_upload: nextVal } : w
+        ),
+      }));
+      setToastMsg(
+        nextVal
+          ? `Enabled Bulk Data Upload for ${wsSlug} Admin.`
+          : `Disabled Bulk Data Upload for ${wsSlug} Admin.`
+      );
+      setTimeout(() => setToastMsg(null), 4000);
+    } else {
+      setToastMsg(data.error ?? "Failed to update permission.");
+      setTimeout(() => setToastMsg(null), 4000);
     }
   };
 
@@ -543,14 +579,25 @@ export default function SuperAdminOverviewPage() {
                           </div>
                         </div>
 
-                        {/* Footer: Last Activity + Open Dashboard */}
-                        <div className="flex items-center justify-between pt-1 border-t border-[#F2F4F7] text-xs">
-                          <span className="inline-flex items-center gap-1.5 text-[#9CA3AF]">
-                            <Clock className="w-3.5 h-3.5" />
-                            {ws.lastActivityAt
-                              ? `Last activity ${new Date(ws.lastActivityAt).toLocaleDateString()}`
-                              : "No activity yet"}
-                          </span>
+                        {/* Footer: Quick Bulk Upload Permission + Open Dashboard */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F2F4F7] text-xs">
+                          <label
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-2 text-[11px] text-[#4B5563] cursor-pointer select-none"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(ws.allow_admin_bulk_upload)}
+                              onChange={(e) =>
+                                void handleToggleBulkUploadPerm(
+                                  ws.slug,
+                                  e.target.checked
+                                )
+                              }
+                              className="h-3.5 w-3.5 rounded border-[#D0D5DD] accent-[#6E56CF] cursor-pointer"
+                            />
+                            <span>Allow Admin Bulk Upload</span>
+                          </label>
                           <span className="inline-flex items-center gap-1 font-medium text-[#6E56CF] group-hover:translate-x-0.5 transition-transform">
                             Open Dashboard
                             <ArrowRight className="w-3.5 h-3.5" />
