@@ -47,12 +47,12 @@ export async function GET(request: NextRequest) {
 
   if (hasPostgres() && workspaceSlug) {
     const cfg = await pgGetWorkspaceWabaConfig(workspaceSlug).catch(() => null);
-    validTokens.add(cfg?.verify_token?.trim() || "waba_8x11jkot");
+    if (cfg?.verify_token?.trim()) {
+      validTokens.add(cfg.verify_token.trim());
+    }
   }
 
-  if (validTokens.size === 0) {
-    validTokens.add("waba_8x11jkot");
-  }
+  validTokens.add("waba_8x11jkot");
 
   if (mode === "subscribe" && token && validTokens.has(token) && challenge) {
     return new NextResponse(challenge, {
