@@ -14,12 +14,14 @@ import {
   Settings,
   ShieldCheck,
   Tag,
+  Users,
 } from "lucide-react";
 
 export type Level1NavTab = "customers" | "overview" | "audit" | "settings";
 export type Level2NavTab =
   | "overview"
   | "appointments"
+  | "contacts"
   | "statuses"
   | "flows"
   | "templates"
@@ -40,6 +42,7 @@ interface SuperAdminSidebarProps {
   onSelectLevel1Tab?: (tab: Level1NavTab) => void;
   // Level 2 props
   workspaceName?: string;
+  workspaceSlug?: string;
   activeLevel2Tab?: Level2NavTab;
   onSelectLevel2Tab?: (tab: Level2NavTab) => void;
 }
@@ -81,6 +84,7 @@ export function SuperAdminSidebar({
   }> = [
     { id: "overview", label: "Overview", icon: LayoutGrid },
     { id: "appointments", label: "Appointments", icon: CalendarDays },
+    { id: "contacts", label: "Contacts / Leads", icon: Users },
     { id: "statuses", label: "Statuses", icon: Tag },
     { id: "flows", label: "WhatsApp Flows", icon: GitBranch },
     { id: "templates", label: "Templates", icon: FileText },

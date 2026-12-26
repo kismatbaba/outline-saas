@@ -3009,13 +3009,14 @@ export async function pgGetWorkspaceBySlug(slug: string): Promise<{
   id: string;
   name: string;
   slug: string;
+  industry: string;
   alert_phone: string | null;
   allow_admin_bulk_upload: boolean;
 } | null> {
   await ensurePgSchema();
   const sql = getSql();
   const rows = await sql`
-    SELECT id, name, slug, alert_phone, allow_admin_bulk_upload
+    SELECT id, name, slug, industry, alert_phone, allow_admin_bulk_upload
     FROM workspaces
     WHERE slug = ${slug}
     LIMIT 1
@@ -3026,6 +3027,7 @@ export async function pgGetWorkspaceBySlug(slug: string): Promise<{
     id: r.id as string,
     name: r.name as string,
     slug: r.slug as string,
+    industry: (r.industry as string | null) ?? "HEALTHCARE",
     alert_phone: (r.alert_phone as string | null) ?? null,
     allow_admin_bulk_upload: Boolean(r.allow_admin_bulk_upload),
   };
@@ -3171,7 +3173,8 @@ export async function pgBulkUploadWorkspaceLeads(
 
     await sql`
       INSERT INTO patients (
-        id, workspace_id, name, phone, email, referral_code, drip_opt_in, custom_fields, created_at
+        id, workspace_id, name, phone, email, referral_code, drip_opt_in,
+        current_status, source, custom_fields, created_at
       ) VALUES (
         ${id},
         ${workspaceId},
@@ -3180,6 +3183,8 @@ export async function pgBulkUploadWorkspaceLeads(
         ${cleanEmail},
         ${refCode},
         true,
+        'BOOKED',
+        'Bulk Upload',
         '{}'::jsonb,
         ${now}
       )
@@ -3742,4 +3747,150 @@ export async function pgDeleteWorkspaceCustomerProfile(
   });
 
   return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workspace Contacts / Leads Directory (Paginated + Manual Create)           */
+/* -------------------------------------------------------------------------- */
+
+export async function pgListWorkspaceContacts(input: {
+  workspaceId: string;
+  q?: string;
+  status?: string;
+  source?: string;
+  page?: number;
+  pageSize?: number;
+}) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(100, Math.max(10, input.pageSize ?? 25));
+  const offset = (page - 1) * pageSize;
+  const qPattern = input.q?.trim() ? `%${input.q.trim()}%` : null;
+  const statusFilter =
+    input.status && input.status !== "ALL" && input.status !== "all"
+      ? input.status.trim().toUpperCase()
+      : null;
+  const sourceFilter =
+    input.source && input.source !== "ALL" && input.source !== "all"
+      ? input.source.trim()
+      : null;
+
+  const [countRows, rows, statuses] = await Promise.all([
+    sql`
+      SELECT COUNT(*)::int AS total
+      FROM patients p
+      WHERE p.workspace_id = ${input.workspaceId}
+        AND (${qPattern}::text IS NULL OR p.name ILIKE ${qPattern} OR p.phone ILIKE ${qPattern} OR p.email ILIKE ${qPattern})
+        AND (${statusFilter}::text IS NULL OR UPPER(COALESCE(p.current_status, 'BOOKED')) = ${statusFilter})
+        AND (${sourceFilter}::text IS NULL OR COALESCE(p.source, 'Booking Form') = ${sourceFilter})
+    `,
+    sql`
+      SELECT p.id, p.workspace_id, p.name, p.phone, p.email, p.current_status,
+             COALESCE(p.source, 'Booking Form') AS source,
+             p.tags, p.last_visit_at, p.created_at
+      FROM patients p
+      WHERE p.workspace_id = ${input.workspaceId}
+        AND (${qPattern}::text IS NULL OR p.name ILIKE ${qPattern} OR p.phone ILIKE ${qPattern} OR p.email ILIKE ${qPattern})
+        AND (${statusFilter}::text IS NULL OR UPPER(COALESCE(p.current_status, 'BOOKED')) = ${statusFilter})
+        AND (${sourceFilter}::text IS NULL OR COALESCE(p.source, 'Booking Form') = ${sourceFilter})
+      ORDER BY COALESCE(p.last_visit_at, p.created_at) DESC
+      LIMIT ${pageSize} OFFSET ${offset}
+    `,
+    pgListAppointmentStatuses(input.workspaceId),
+  ]);
+
+  const total = Number(countRows[0]?.total ?? 0);
+
+  return {
+    contacts: rows.map((r) => ({
+      id: r.id as string,
+      workspace_id: r.workspace_id as string,
+      name: r.name as string,
+      phone: r.phone as string,
+      email: (r.email as string) ?? "",
+      current_status: (r.current_status as string | null) ?? "BOOKED",
+      source: (r.source as string) || "Booking Form",
+      tags: (r.tags as string | null) ?? "",
+      last_visit_at: (r.last_visit_at as string | null) ?? null,
+      created_at: r.created_at as string,
+    })),
+    total,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    statuses,
+  };
+}
+
+export async function pgCreateWorkspaceContact(input: {
+  workspaceId: string;
+  name: string;
+  phone: string;
+  email?: string;
+  current_status?: string;
+  source?: string;
+  actor: { id: string; name: string; email: string; role: string };
+}) {
+  await ensurePgSchema();
+  const sql = getSql();
+  const cleanName = input.name.trim();
+  const digitsOnly = normalizeWhatsAppPhone(input.phone).replace(/\D/g, "");
+  const cleanEmail = input.email?.trim() ?? "";
+  const cleanStatus = input.current_status?.trim() || "BOOKED";
+  const cleanSource = input.source?.trim() || "Manual";
+  const now = new Date().toISOString();
+
+  const dupRows = await sql`
+    SELECT id FROM patients
+    WHERE workspace_id = ${input.workspaceId}
+      AND LOWER(TRIM(name)) = LOWER(${cleanName})
+      AND regexp_replace(phone, '[^0-9]', '', 'g') = ${digitsOnly}
+      AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(${cleanEmail})
+    LIMIT 1
+  `;
+  if (dupRows.length > 0) {
+    throw new Error(
+      "A contact with this exact Name, WhatsApp Number, and Email ID already exists."
+    );
+  }
+
+  const id = `pat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const refCode = `${cleanName
+    .replace(/[^a-zA-Z]/g, "")
+    .slice(0, 4)
+    .toUpperCase()
+    .padEnd(4, "X")}${digitsOnly.slice(-4)}_${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+  await sql`
+    INSERT INTO patients (
+      id, workspace_id, name, phone, email, referral_code, drip_opt_in,
+      current_status, source, custom_fields, created_at
+    ) VALUES (
+      ${id},
+      ${input.workspaceId},
+      ${cleanName},
+      ${digitsOnly},
+      ${cleanEmail},
+      ${refCode},
+      true,
+      ${cleanStatus},
+      ${cleanSource},
+      '{}'::jsonb,
+      ${now}
+    )
+  `;
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "CUSTOMER_CREATED",
+    entityType: "CUSTOMER",
+    entityId: id,
+    summary: `Added contact "${cleanName}" (+${digitsOnly}) via ${cleanSource}`,
+  });
+
+  return { id, name: cleanName, phone: digitsOnly, email: cleanEmail };
 }

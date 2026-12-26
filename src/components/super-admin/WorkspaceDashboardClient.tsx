@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Inter } from "next/font/google";
 import {
   Activity,
@@ -240,6 +240,7 @@ interface WorkspaceClientCacheEntry {
 const workspaceClientCache = new Map<string, WorkspaceClientCacheEntry>();
 
 export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const initialTabParam = searchParams.get("tab") as Level2NavTab | null;
   const validTabs: Level2NavTab[] = [
@@ -1498,7 +1499,15 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
         onLogout={handleLogout}
         workspaceName={workspace?.name ?? slug}
         activeLevel2Tab={activeTab}
-        onSelectLevel2Tab={setActiveTab}
+        onSelectLevel2Tab={(tab) => {
+          if (tab === "contacts") {
+            router.push(
+              `/super-admin/workspaces/${encodeURIComponent(slug)}/contacts`
+            );
+            return;
+          }
+          setActiveTab(tab);
+        }}
       />
 
       {/* Main Content Shell */}
