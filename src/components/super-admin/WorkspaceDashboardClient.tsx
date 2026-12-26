@@ -317,6 +317,11 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
   const [selectedFlowId, setSelectedFlowId] = useState<string>(
     cached?.wsFlows[0]?.id ?? ""
   );
+  const [deletingFlow, setDeletingFlow] = useState(false);
+  const [deleteFlowTarget, setDeleteFlowTarget] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [inspectedNodeId, setInspectedNodeId] = useState<string | null>(null);
   const [selectedAuditLog, setSelectedAuditLog] =
     useState<AuditLogItem | null>(null);
@@ -2373,11 +2378,96 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                         >
                           {publishingFlow ? "Publishing…" : "Publish Live"}
                         </button>
+                        <button
+                          type="button"
+                          disabled={deletingFlow}
+                          onClick={() =>
+                            setDeleteFlowTarget({
+                              id: activeFlow.id,
+                              name: activeFlow.name,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 px-3.5 py-1 text-xs font-medium cursor-pointer transition-colors"
+                        >
+                          {deletingFlow ? "Deleting…" : "Delete Flow"}
+                        </button>
                       </>
                     );
                   })()}
                 </div>
               </div>
+
+              {deleteFlowTarget && (
+                <div
+                  className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+                  onClick={() => setDeleteFlowTarget(null)}
+                >
+                  <div
+                    className="w-full max-w-md rounded-2xl bg-white border border-[#EAECF0] shadow-xl p-6 space-y-4"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <h3 className="text-base font-semibold text-[#18181B]">
+                      Delete Flow
+                    </h3>
+                    <p className="text-xs text-[#6B7280] leading-relaxed">
+                      Delete flow{" "}
+                      <span className="font-semibold text-[#18181B]">
+                        {deleteFlowTarget.name}
+                      </span>
+                      ? This cannot be undone.
+                    </p>
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setDeleteFlowTarget(null)}
+                        className="rounded-xl border border-[#D0D5DD] px-3.5 py-2 text-xs font-medium text-[#374151] hover:bg-[#F9FAFB] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingFlow}
+                        onClick={async () => {
+                          const target = deleteFlowTarget;
+                          setDeletingFlow(true);
+                          try {
+                            const res = await fetch(
+                              `/api/workspaces/${encodeURIComponent(slug)}/flows/${encodeURIComponent(target.id)}`,
+                              { method: "DELETE", credentials: "include" }
+                            );
+                            const data = (await res
+                              .json()
+                              .catch(() => ({}))) as {
+                              ok?: boolean;
+                              flows?: typeof wsFlows;
+                              error?: string;
+                            };
+                            if (!res.ok || !data.ok) {
+                              showToast(
+                                data.error ?? "Failed to delete flow."
+                              );
+                              return;
+                            }
+                            const nextFlows = Array.isArray(data.flows)
+                              ? data.flows
+                              : wsFlows.filter((f) => f.id !== target.id);
+                            setWsFlows(nextFlows);
+                            setSelectedFlowId(nextFlows[0]?.id ?? "");
+                            setInspectedNodeId(null);
+                            setDeleteFlowTarget(null);
+                            showToast(`Deleted flow "${target.name}".`);
+                          } finally {
+                            setDeletingFlow(false);
+                          }
+                        }}
+                        className="rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white px-4 py-2 text-xs font-medium cursor-pointer"
+                      >
+                        {deletingFlow ? "Deleting..." : "Delete Flow"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="relative h-[640px] w-full bg-[#fafafa]">
                 {(() => {

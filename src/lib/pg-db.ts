@@ -1064,6 +1064,88 @@ export async function pgDeleteCustomFlow(
   return pgGetFlowsWithStats(workspaceId);
 }
 
+export async function pgDeleteWorkspaceFlowById(input: {
+  workspaceId: string;
+  flowId: string;
+  actor: { id: string; name: string; email: string; role: string };
+}): Promise<{
+  deletedName: string;
+  flows: Awaited<ReturnType<typeof pgGetFlowsWithStats>>;
+} | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, name FROM drip_flows
+    WHERE id = ${input.flowId} AND workspace_id = ${input.workspaceId}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return null;
+  const flowName = (rows[0].name as string | null) ?? input.flowId;
+
+  await sql`
+    DELETE FROM drip_flows
+    WHERE id = ${input.flowId} AND workspace_id = ${input.workspaceId}
+  `;
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "FLOW_DELETED",
+    entityType: "FLOW",
+    entityId: input.flowId,
+    summary: `Deleted WhatsApp flow "${flowName}" (${input.flowId})`,
+  });
+
+  const flows = await pgGetFlowsWithStats(input.workspaceId);
+  return { deletedName: flowName, flows };
+}
+
+export async function pgResolveWebhookWorkspaceAndLogError(input: {
+  wamid: string;
+  phoneNumberId?: string;
+  status: string;
+  errorMessage?: string | null;
+}): Promise<string | null> {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  if (input.status === "failed" && input.errorMessage) {
+    await sql`
+      UPDATE whatsapp_queue
+      SET error_message = ${input.errorMessage}
+      WHERE meta_message_id = ${input.wamid}
+    `;
+  }
+
+  const qRows = await sql`
+    SELECT workspace_id FROM whatsapp_queue
+    WHERE meta_message_id = ${input.wamid}
+    LIMIT 1
+  `;
+  if (qRows.length > 0 && qRows[0].workspace_id) {
+    return qRows[0].workspace_id as string;
+  }
+
+  if (input.phoneNumberId) {
+    const wsRows = await sql`
+      SELECT id FROM workspaces
+      WHERE phone_number_id = ${input.phoneNumberId}
+      LIMIT 1
+    `;
+    if (wsRows.length > 0) return wsRows[0].id as string;
+    const cfgRows = await sql`
+      SELECT workspace_id FROM workspace_waba_configs
+      WHERE phone_number_id = ${input.phoneNumberId}
+      LIMIT 1
+    `;
+    if (cfgRows.length > 0) return cfgRows[0].workspace_id as string;
+  }
+
+  return null;
+}
+
 export async function pgSaveFlow(
   flowIdOrTrigger: string,
   patch: {

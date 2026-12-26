@@ -16,8 +16,10 @@ import {
   pgGetDoctorAlertPhone,
   pgGetFlowsWithStats,
   pgGetWaSettings,
+  pgInsertAuditLog,
   pgListQueueItems,
   pgMarkDeliveryStatusByWamid,
+  pgResolveWebhookWorkspaceAndLogError,
   pgUpdateAppointmentDripNotes,
   pgUpdatePatientDripOptIn,
   pgUpsertQueueItem,
@@ -51,6 +53,12 @@ interface WebhookStatusEvent {
   status?: string;
   recipient_id?: string;
   timestamp?: string;
+  errors?: Array<{
+    code?: number;
+    title?: string;
+    message?: string;
+    error_data?: { details?: string };
+  }>;
 }
 
 interface WebhookMessageEvent {
@@ -166,6 +174,60 @@ export async function POST(request: NextRequest) {
           if (normalizedDelivery) {
             if (usePg) {
               await pgMarkDeliveryStatusByWamid(st.id, normalizedDelivery);
+              const err0 = st.errors?.[0];
+              const errSummary = err0
+                ? [
+                    err0.code ? `#${err0.code}` : "",
+                    err0.title || err0.message || "",
+                    err0.error_data?.details || "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : null;
+
+              const wsId = await pgResolveWebhookWorkspaceAndLogError({
+                wamid: st.id,
+                phoneNumberId: value.metadata?.phone_number_id,
+                status: normalizedDelivery,
+                errorMessage: errSummary,
+              }).catch(() => null);
+
+              if (normalizedDelivery === "failed") {
+                await pgInsertAuditLog({
+                  actorUserId: null,
+                  actorName: "Meta Webhook",
+                  actorRole: "SYSTEM",
+                  workspaceId: wsId,
+                  action: "WHATSAPP_DELIVERY_FAILED",
+                  entityType: "WHATSAPP_MESSAGE",
+                  entityId: st.id,
+                  summary: `Meta delivery failed for +${st.recipient_id ?? "unknown"} (${st.id}): ${errSummary || "Unknown Meta webhook failure"}`,
+                  metadata: {
+                    wamid: st.id,
+                    recipient_id: st.recipient_id ?? null,
+                    status: st.status,
+                    error: err0 ?? null,
+                    errors: st.errors ?? [],
+                  },
+                }).catch(() => {});
+              } else if (normalizedDelivery === "delivered") {
+                await pgInsertAuditLog({
+                  actorUserId: null,
+                  actorName: "Meta Webhook",
+                  actorRole: "SYSTEM",
+                  workspaceId: wsId,
+                  action: "WHATSAPP_DELIVERED",
+                  entityType: "WHATSAPP_MESSAGE",
+                  entityId: st.id,
+                  summary: `Meta delivered WhatsApp message to +${st.recipient_id ?? "unknown"} (${st.id})`,
+                  metadata: {
+                    wamid: st.id,
+                    recipient_id: st.recipient_id ?? null,
+                    status: st.status,
+                    timestamp: st.timestamp ?? null,
+                  },
+                }).catch(() => {});
+              }
             } else {
               for (const [qId, item] of db.whatsappQueue.entries()) {
                 if (item.meta_message_id === st.id) {
