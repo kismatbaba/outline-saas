@@ -112,6 +112,10 @@ export async function ensurePgSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'workspaces' AND column_name = 'allow_admin_bulk_upload'
           ) AS has_bulk_upload_flag,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'patients' AND column_name = 'internal_notes'
+          ) AS has_patient_profile_cols,
           to_regclass('public.patients_ws_3field_idx') AS patients_3field_idx
       `;
       if (
@@ -120,6 +124,7 @@ export async function ensurePgSchema(): Promise<void> {
         schemaCheck?.flows_idx &&
         schemaCheck?.has_flow_versioning &&
         schemaCheck?.has_bulk_upload_flag &&
+        schemaCheck?.has_patient_profile_cols &&
         schemaCheck?.patients_3field_idx
       ) {
         return;
@@ -142,6 +147,10 @@ export async function ensurePgSchema(): Promise<void> {
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_demo_clinic'`;
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb`;
       await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS last_visit_at TEXT`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS current_status TEXT`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS source TEXT`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS tags TEXT`;
+      await sql`ALTER TABLE patients ADD COLUMN IF NOT EXISTS internal_notes TEXT`;
       await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_phone_key`;
       await sql`ALTER TABLE patients DROP CONSTRAINT IF EXISTS patients_referral_code_key`;
       await sql`DROP INDEX IF EXISTS patients_ws_phone_idx`;
@@ -3504,4 +3513,233 @@ export async function pgDeleteWorkspaceTemplate(
       AND (id = ${idOrName} OR meta_template_id = ${idOrName} OR name = ${idOrName})
   `;
   return pgListWorkspaceTemplates(workspaceId);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workspace Customer Profile (GET / PATCH / DELETE)                          */
+/* -------------------------------------------------------------------------- */
+
+export async function pgGetWorkspaceCustomerProfile(
+  workspaceId: string,
+  customerId: string
+) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const patientRows = await sql`
+    SELECT id, workspace_id, name, phone, email, referral_code, drip_opt_in,
+           current_status, source, tags, internal_notes, last_visit_at, created_at
+    FROM patients
+    WHERE id = ${customerId} AND workspace_id = ${workspaceId}
+    LIMIT 1
+  `;
+  if (patientRows.length === 0) return null;
+
+  const p = patientRows[0];
+  const phone = String(p.phone ?? "");
+
+  const [apptRows, msgRows, auditRows, statuses] = await Promise.all([
+    sql`
+      SELECT id, appointment_date, slot_time, status, treatment_reason, service_name,
+             payment_amount, notes, created_at
+      FROM appointments
+      WHERE patient_id = ${customerId} AND workspace_id = ${workspaceId}
+      ORDER BY appointment_date DESC, created_at DESC
+    `,
+    sql`
+      SELECT id, template_name, recipient_type, phone, status, delivery_status,
+             scheduled_at, sent_at, error_message, created_at
+      FROM whatsapp_queue
+      WHERE workspace_id = ${workspaceId}
+        AND (patient_id = ${customerId} OR phone = ${phone})
+      ORDER BY created_at DESC
+      LIMIT 100
+    `,
+    sql`
+      SELECT id, actor_name, actor_role, action, summary, metadata_json, created_at
+      FROM audit_logs
+      WHERE workspace_id = ${workspaceId} AND entity_id = ${customerId}
+      ORDER BY created_at DESC
+      LIMIT 50
+    `,
+    pgListAppointmentStatuses(workspaceId),
+  ]);
+
+  const latestApptStatus = (apptRows[0]?.status as string | undefined) ?? null;
+
+  return {
+    customer: {
+      id: p.id as string,
+      workspace_id: p.workspace_id as string,
+      name: p.name as string,
+      phone,
+      email: (p.email as string) ?? "",
+      referral_code: (p.referral_code as string) ?? "",
+      drip_opt_in: Boolean(p.drip_opt_in ?? true),
+      current_status:
+        (p.current_status as string | null) ?? latestApptStatus ?? "BOOKED",
+      source: (p.source as string | null) ?? "",
+      tags: (p.tags as string | null) ?? "",
+      internal_notes: (p.internal_notes as string | null) ?? "",
+      last_visit_at: (p.last_visit_at as string | null) ?? null,
+      created_at: p.created_at as string,
+    },
+    appointments: apptRows.map((a) => ({
+      id: a.id as string,
+      appointment_date: a.appointment_date as string,
+      slot_time: a.slot_time as string,
+      status: a.status as string,
+      service:
+        (a.service_name as string | null) ??
+        (a.treatment_reason as string | null) ??
+        "",
+      payment_amount:
+        a.payment_amount !== null && a.payment_amount !== undefined
+          ? Number(a.payment_amount)
+          : null,
+      notes: (a.notes as string | null) ?? null,
+      created_at: a.created_at as string,
+    })),
+    messages: msgRows.map((m) => ({
+      id: m.id as string,
+      template_name: m.template_name as string,
+      recipient_type: (m.recipient_type as string) ?? "PATIENT",
+      phone: m.phone as string,
+      status: m.status as string,
+      delivery_status: (m.delivery_status as string | null) ?? null,
+      scheduled_at: m.scheduled_at as string,
+      sent_at: (m.sent_at as string | null) ?? null,
+      error_message: (m.error_message as string | null) ?? null,
+      created_at: m.created_at as string,
+    })),
+    auditLogs: auditRows.map((l) => ({
+      id: l.id as string,
+      actor_name: (l.actor_name as string | null) ?? "Super Admin",
+      actor_role: (l.actor_role as string) ?? "SUPER_ADMIN",
+      action: l.action as string,
+      summary: l.summary as string,
+      metadata_json: (l.metadata_json as Record<string, unknown>) ?? {},
+      created_at: l.created_at as string,
+    })),
+    statuses,
+  };
+}
+
+export async function pgUpdateWorkspaceCustomerProfile(input: {
+  workspaceId: string;
+  customerId: string;
+  name: string;
+  phone: string;
+  email: string;
+  current_status?: string | null;
+  source?: string | null;
+  tags?: string | null;
+  internal_notes?: string | null;
+  actor: { id: string; name: string; email: string; role: string };
+}) {
+  await ensurePgSchema();
+  const sql = getSql();
+
+  const existingRows = await sql`
+    SELECT id, name, phone, email, current_status, source, tags, internal_notes
+    FROM patients
+    WHERE id = ${input.customerId} AND workspace_id = ${input.workspaceId}
+    LIMIT 1
+  `;
+  if (existingRows.length === 0) return null;
+  const prev = existingRows[0];
+
+  const cleanName = input.name.trim();
+  const cleanPhone = normalizeWhatsAppPhone(input.phone).replace(/\D/g, "");
+  const cleanEmail = input.email.trim();
+  const cleanStatus = input.current_status?.trim() || null;
+  const cleanSource = input.source?.trim() || null;
+  const cleanTags = input.tags?.trim() || null;
+  const cleanNotes = input.internal_notes?.trim() || null;
+
+  await sql`
+    UPDATE patients
+    SET name = ${cleanName},
+        phone = ${cleanPhone},
+        email = ${cleanEmail},
+        current_status = ${cleanStatus},
+        source = ${cleanSource},
+        tags = ${cleanTags},
+        internal_notes = ${cleanNotes}
+    WHERE id = ${input.customerId} AND workspace_id = ${input.workspaceId}
+  `;
+
+  const changedFields: Record<string, { before: unknown; after: unknown }> = {};
+  const checks: Array<[string, unknown, unknown]> = [
+    ["name", prev.name, cleanName],
+    ["phone", prev.phone, cleanPhone],
+    ["email", prev.email, cleanEmail],
+    ["current_status", prev.current_status ?? null, cleanStatus],
+    ["source", prev.source ?? null, cleanSource],
+    ["tags", prev.tags ?? null, cleanTags],
+    ["internal_notes", prev.internal_notes ?? null, cleanNotes],
+  ];
+  for (const [k, b, a] of checks) {
+    if (String(b ?? "") !== String(a ?? "")) {
+      changedFields[k] = { before: b ?? null, after: a ?? null };
+    }
+  }
+
+  await pgInsertAuditLog({
+    actorUserId: input.actor.id,
+    actorName: input.actor.name || input.actor.email,
+    actorRole: input.actor.role,
+    workspaceId: input.workspaceId,
+    action: "CUSTOMER_PROFILE_UPDATED",
+    entityType: "CUSTOMER",
+    entityId: input.customerId,
+    summary: `Updated customer profile "${cleanName}" (${Object.keys(changedFields).join(", ") || "no changes"})`,
+    metadata: {
+      edited_by: input.actor.email || input.actor.name,
+      customer_id: input.customerId,
+      changed_fields: changedFields,
+      timestamp: new Date().toISOString(),
+    },
+  });
+
+  return pgGetWorkspaceCustomerProfile(input.workspaceId, input.customerId);
+}
+
+export async function pgDeleteWorkspaceCustomerProfile(
+  workspaceId: string,
+  customerId: string,
+  actor: { id: string; name: string; email: string; role: string }
+): Promise<boolean> {
+  await ensurePgSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT id, name, phone FROM patients
+    WHERE id = ${customerId} AND workspace_id = ${workspaceId}
+    LIMIT 1
+  `;
+  if (rows.length === 0) return false;
+  const target = rows[0];
+
+  await sql`
+    DELETE FROM patients
+    WHERE id = ${customerId} AND workspace_id = ${workspaceId}
+  `;
+
+  await pgInsertAuditLog({
+    actorUserId: actor.id,
+    actorName: actor.name || actor.email,
+    actorRole: actor.role,
+    workspaceId,
+    action: "CUSTOMER_DELETED",
+    entityType: "CUSTOMER",
+    entityId: customerId,
+    summary: `Deleted customer "${target.name as string}" (+${target.phone as string})`,
+    metadata: {
+      edited_by: actor.email || actor.name,
+      customer_id: customerId,
+      timestamp: new Date().toISOString(),
+    },
+  });
+
+  return true;
 }

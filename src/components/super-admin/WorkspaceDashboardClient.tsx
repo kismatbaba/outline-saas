@@ -1878,9 +1878,12 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                                 {getInitials(appt.patient_name)}
                               </div>
                               <div>
-                                <p className="font-medium text-[#18181B]">
+                                <Link
+                                  href={`/super-admin/workspaces/${encodeURIComponent(slug)}/customers/${encodeURIComponent(appt.patient_id)}`}
+                                  className="font-medium text-[#18181B] hover:text-[#6E56CF] hover:underline"
+                                >
                                   {appt.patient_name}
-                                </p>
+                                </Link>
                                 <p className="text-xs text-[#9CA3AF] font-mono">
                                   +{appt.patient_phone}
                                 </p>
@@ -2001,7 +2004,12 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       wsLeads.map((lead) => (
                         <tr key={lead.id} className="hover:bg-[#FAFAFC]">
                           <td className="py-3.5 px-6 font-medium text-[#18181B]">
-                            {lead.name}
+                            <Link
+                              href={`/super-admin/workspaces/${encodeURIComponent(slug)}/customers/${encodeURIComponent(lead.id)}`}
+                              className="hover:text-[#6E56CF] hover:underline"
+                            >
+                              {lead.name}
+                            </Link>
                           </td>
                           <td className="py-3.5 px-4 font-mono text-xs text-[#4B5563]">
                             +{lead.phone.replace(/^\+/, "")}
@@ -4157,7 +4165,12 @@ export default function WorkspaceDashboardClient({ slug }: { slug: string }) {
                       wsLeads.map((lead) => (
                         <tr key={lead.id} className="hover:bg-[#FAFAFC]">
                           <td className="py-3.5 px-6 font-medium text-[#18181B]">
-                            {lead.name}
+                            <Link
+                              href={`/super-admin/workspaces/${encodeURIComponent(slug)}/customers/${encodeURIComponent(lead.id)}`}
+                              className="hover:text-[#6E56CF] hover:underline"
+                            >
+                              {lead.name}
+                            </Link>
                           </td>
                           <td className="py-3.5 px-4 font-mono text-xs text-[#4B5563]">
                             +{lead.phone.replace(/^\+/, "")}
